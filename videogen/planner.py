@@ -88,6 +88,12 @@ class Scene(BaseModel):
     stat_label: str | None = None
     speaker_name: str | None = Field(default=None, description="Optional speaker label for multi-voice scenes")
     voice_id: str | None = Field(default=None, description="Optional voice name; must be an available voice")
+    voice_speed: float | None = Field(
+        default=None, ge=0.5, le=2.0, description="Optional narration speed multiplier for this scene"
+    )
+    voice_pause_ms: int = Field(
+        default=0, ge=0, le=5000, description="Optional silence after this scene's narration"
+    )
 
     @field_validator("bullets", mode="before")
     @classmethod
@@ -132,7 +138,7 @@ class VideoPlan(BaseModel):
 
 _SYSTEM = """You are an expert product video director and scriptwriter.
 You receive a parsed PowerPoint deck and a repository analysis.
-Your job is to produce a structured JSON scene plan for an ~8-minute explainer video.
+Your job is to produce a structured JSON scene plan for a product video.
 
 STRICT RULES:
 1. Never invent facts not present in the deck or repo. No made-up metrics, customers, features.
@@ -148,6 +154,7 @@ STRICT RULES:
 11. Voice casting: use only the voice names given in the configuration. If the user asks for multiple speakers, assign one consistent voice to each speaker. If no multi-voice casting is requested, set voice_id to null for every scene so the default voice is used.
 12. Keep all content specific to the supplied deck and repository. Do not use names, roles, or product areas from outside those sources.
 13. Keep each scene inside the scene length bounds given in Configuration. Keep the total narration close to the target length.
+14. Set has_responsive_mobile to true only when the repository has responsive CSS (media queries, mobile navigation, or a mobile UI framework).
 """
 
 _USER_TEMPLATE = """
@@ -162,10 +169,12 @@ _USER_TEMPLATE = """
 - Scene length bounds: {scene_min}-{scene_max} seconds each (total tolerance ±{total_tolerance}s)
 - Voice: {voice_id}
 - Brand colors: {brand_colors}
+- Brand fonts: {brand_fonts}
 - Available demo credentials: {demo_creds}
 
 ## User Directives & Video Style
 - Video Style: {video_type}
+- Style Guidance: {style_guidance}
 - Narration Tone: {tone}
 - Custom User Directives: {custom_prompt}
 
@@ -198,7 +207,9 @@ Return a JSON object matching this schema:
       "stat_value": "42%" or null,
       "stat_label": "Conversion Rate" or null,
       "speaker_name": "string or null",
-      "voice_id": "configured voice name or null"
+      "voice_id": "configured voice name or null",
+      "voice_speed": "number 0.5-2.0 or null",
+      "voice_pause_ms": 0
     }}
   ],
   "demo_flows": [
@@ -220,16 +231,7 @@ Return a JSON object matching this schema:
   ]
 }}
 
-Narrative structure (in order):
-1. Title scene (~15s)
-2. Hook / Problem (~30s)
-3. Solution intro + a live product overview (~60s)
-4. Key features - 2-3 visual scenes (~120s total)
-5. LIVE DEMO scene(s) — cover each main product surface, ~120-180s total
-6. How it works — architecture overview, visual only, no code (~45s)
-7. Impact / traction (only if evidence in deck, else skip)
-8. Roadmap (only if in deck)
-9. Call to action / Outro (~20s)
+{scene_mix}
 
 Return ONLY the JSON. No markdown, no explanation.
 """
@@ -305,7 +307,12 @@ class Planner:
                 return VideoPlan.model_validate_json(plan_path.read_text())
 
         target_secs = self.cfg.input.target_length_secs if self.cfg.input else 480
-        brand_colors = (self.cfg.input.brand_colors if self.cfg.input else []) or ["#6366f1"]
+        brand_colors = _brand_colors(self.cfg)
+        brand_heading, brand_body = _brand_fonts(self.cfg)
+        brand_fonts_label = ", ".join(f for f in (brand_heading, brand_body) if f) or "chosen by planner"
+        from videogen.presets import get_preset
+
+        preset = get_preset(self.cfg.input.video_type if self.cfg.input else None)
         demo_creds = (
             list(self.cfg.input.demo_credentials.keys()) if self.cfg.input else []
         )
@@ -333,10 +340,13 @@ class Planner:
             total_tolerance=total_tolerance,
             voice_id=self.cfg.voice.voice_id,
             brand_colors=", ".join(brand_colors),
+            brand_fonts=brand_fonts_label,
             demo_creds=", ".join(demo_creds) if demo_creds else "none provided",
             custom_prompt=custom_prompt,
             video_type=video_type,
+            style_guidance=preset.guidance,
             tone=tone,
+            scene_mix=preset.scene_mix,
         )
 
         # Cost estimate
@@ -362,6 +372,7 @@ class Planner:
         )
         plan = _parse_plan_json(raw_json)
         plan.total_target_secs = target_secs
+        _apply_brand_fonts(plan, brand_heading, brand_body)
 
         # Critic pass
         console.print("[cyan]Running critic pass (pass 2/2)...[/cyan]")
@@ -379,6 +390,7 @@ class Planner:
             )
             plan = _parse_plan_json(raw_json2)
             plan.total_target_secs = target_secs
+            _apply_brand_fonts(plan, brand_heading, brand_body)
         except Exception as err:
             logger.warning("Critic pass failed or truncated (%s); keeping initial plan.", err)
             console.print(f"[yellow]Critic pass failed ({err}); proceeding with pass 1 plan.[/yellow]")
@@ -422,6 +434,35 @@ def _hash_inputs(*parts: str) -> str:
 def _estimate_tokens(text: str) -> int:
     """Rough token estimate: ~4 chars per token."""
     return len(text) // 4
+
+
+def _brand_colors(cfg: Settings) -> list[str]:
+    brand = getattr(cfg, "brand", None)
+    colors = getattr(brand, "colors", None)
+    if isinstance(colors, list) and colors:
+        return [str(c) for c in colors]
+    inp = getattr(cfg, "input", None)
+    input_colors = getattr(inp, "brand_colors", None) if inp else None
+    if isinstance(input_colors, list) and input_colors:
+        return [str(c) for c in input_colors]
+    return ["#6366f1"]
+
+
+def _brand_fonts(cfg: Settings) -> tuple[str | None, str | None]:
+    brand = getattr(cfg, "brand", None)
+    heading = getattr(brand, "font_heading", None)
+    body = getattr(brand, "font_body", None)
+    return (
+        heading if isinstance(heading, str) and heading else None,
+        body if isinstance(body, str) and body else None,
+    )
+
+
+def _apply_brand_fonts(plan: VideoPlan, heading: str | None, body: str | None) -> None:
+    if heading:
+        plan.font_heading = heading
+    if body:
+        plan.font_body = body
 
 
 def _pacing(cfg: Settings) -> tuple[int, int, int]:

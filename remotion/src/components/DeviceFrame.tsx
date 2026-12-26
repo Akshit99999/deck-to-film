@@ -115,7 +115,7 @@ export const DeviceFrame: React.FC<DeviceFrameProps> = ({
                   }}
                 >
                   <span style={{ fontSize: 10, opacity: 0.7 }}>🔒</span>
-                  <span>border-lens.vercel.app</span>
+                  <span>Product preview</span>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                   <div style={{ width: 6, height: 6, borderRadius: "50%", background: "#10b981", boxShadow: "0 0 8px #10b981" }} />

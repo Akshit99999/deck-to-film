@@ -46,6 +46,28 @@ render:
   output_dir: out
   build_dir: build
   gl:                    # Optional Remotion --gl renderer (angle, swangle, egl, swiftshader)
+  export_thumbnails: true     # Write out/poster.png and out/thumbnails/
+  social_cutdowns: [60, 15]   # Short MP4s from the captioned video ([] to disable)
+
+# One block for brand identity (overrides input.brand_colors and input.logo)
+brand:
+  colors: []             # e.g. ["#6366f1", "#818cf8"]
+  font_heading:          # e.g. Inter
+  font_body:             # e.g. Inter
+  logo:                  # Optional logo shown in title and outro
+  watermark:             # Optional PNG shown in the top-right of every frame
+  watermark_opacity: 0.35
+
+# Optional background music, ducked under narration with ffmpeg
+music:
+  path:                  # e.g. ./assets/music.mp3
+  volume: 0.25           # Music level before ducking
+  fade_in_secs: 1.5
+  fade_out_secs: 2.5
+  duck_threshold: 0.03
+  duck_ratio: 8.0
+  attack_ms: 5
+  release_ms: 350
 
 pacing:
   scene_min_secs: 8      # Shortest allowed scene

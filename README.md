@@ -14,6 +14,9 @@
 | `out/video_subtitled.mp4` | Same as captioned but with SRT embedded as a soft subtitle track |
 | `out/captions_en.srt` / `.vtt` | English captions (one file per language configured) |
 | `out/contact_sheet.jpg` | One frame per 30 seconds for quick review |
+| `out/poster.png` | Poster frame from the title scene |
+| `out/thumbnails/thumb_01..04.png` | Four frames for quick sharing |
+| `out/social_60s.mp4`, `out/social_15s.mp4` | Short cut-downs with captions (configurable) |
 | `out/script.md` | Full narration script |
 | `build/plan.json` | Editable scene plan — re-render without new LLM calls |
 | `build/demo/` | Raw demo recordings + demo script JSON |
@@ -102,11 +105,52 @@ input:
 voice:
   provider: auto         # auto | elevenlabs | edge_tts
   voice_id: Rachel       # ElevenLabs: voice name; Edge TTS: see below
+  speed: 1.0             # Global narration speed (0.5-2.0)
 
 captions:
   languages: [en]        # Primary is burned in; others get SRT/VTT only
   word_highlight: true   # Highlight spoken word in accent color
+
+brand:                   # One block for brand identity
+  colors: ["#6366f1"]
+  font_heading: Inter
+  font_body: Inter
+  logo: ./assets/logo.png
+  watermark: ./assets/mark.png
+  watermark_opacity: 0.35
+
+music:
+  path: ./assets/music.mp3   # Mixed under narration, ducked with ffmpeg
+  volume: 0.25
+
+llm:
+  provider: auto         # auto | gemini | anthropic
+  model: gemini-2.5-flash
+
+render:
+  export_thumbnails: true
+  social_cutdowns: [60, 15]
 ```
+
+### Video type presets
+
+`--video-type` (or `input.video_type`) picks defaults for length, tone,
+pacing, caption size, and planner structure. Values you set yourself win.
+
+| Preset | Length | Tone |
+|--------|--------|------|
+| `explainer` | 480s | engaging |
+| `investor_pitch` | 150s | authoritative |
+| `hackathon_demo` | 180s | exciting |
+| `marketing_trailer` | 60s | cinematic |
+| `technical_walkthrough` | 360s | professional |
+
+### Pacing and voice controls
+
+Set `pacing.scene_min_secs`, `pacing.scene_max_secs`, and
+`pacing.total_tolerance_secs` to control scene length and total length QA.
+Scenes can also set `voice_speed` (0.5-2.0) and `voice_pause_ms` in
+`build/plan.json` for per-scene delivery.
 
 ### Edge TTS voice names
 
@@ -182,7 +226,7 @@ captions:
   languages: [en, hi, pa]
 ```
 
-- Translation uses Claude (requires `ANTHROPIC_API_KEY`)
+- Translation uses the configured LLM (Gemini or Anthropic)
 - Brand names and technical terms are preserved untranslated
 - Fonts: Noto Sans Devanagari (Hindi), Noto Sans Gurmukhi (Punjabi) — included in the Docker image
 - Voice-over stays in English unless you configure a translated voice
@@ -191,10 +235,13 @@ captions:
 
 ## Branding customization
 
-1. **Colors** — set `input.brand_colors` in config. If not set, colors are inferred from the deck/site.
-2. **Fonts** — set `render.font_heading` and `render.font_body` to any Google Fonts name.
-3. **Logo** — set `input.logo` to a PNG path; it appears in the title and outro scenes.
-4. **Captions style** — edit `/remotion/src/components/CaptionOverlay.tsx` for full control over font, size, position, and animation.
+Use the `brand:` block:
+
+1. **Colors** — `brand.colors` sets the accent palette. `input.brand_colors` still works.
+2. **Fonts** — `brand.font_heading` and `brand.font_body` override the planner fonts.
+3. **Logo** — `brand.logo` (or `input.logo`) appears in the title and outro scenes.
+4. **Watermark** — `brand.watermark` shows in the top-right of every frame.
+5. **Captions style** — edit `/remotion/src/components/CaptionOverlay.tsx` for full control over font, size, position, and animation.
 
 ---
 
@@ -249,11 +296,16 @@ Edit `build/plan.json` directly and run `videogen render` — no API call needed
 videogen/          Python orchestrator
 ├── ingest/        PPTX parse + repo clone/analyze
 ├── demo/          Site runner + Playwright capture
-├── planner.py     LLM (Gemini) → scene plan + demo script
+├── planner.py     LLM → scene plan + demo script
+├── llm.py         Gemini / Anthropic adapter
+├── presets.py     Video type presets
 ├── doctor.py      Setup checks for tools, keys, and assets
-├── voice.py       ElevenLabs / Edge TTS
+├── voice.py       ElevenLabs / Edge TTS + speed/pause
 ├── captions.py    Whisper + force-align → SRT/VTT
-├── renderer.py    Remotion orchestration
+├── caption_burn.py ffmpeg ASS caption burn
+├── audio_mix.py   Music ducking (sidechaincompress)
+├── social.py      Short social cut-downs
+├── renderer.py    Scene-cached Remotion orchestration
 ├── qa.py          Duration + audio + caption QA
 └── pipeline.py    Stage runner
 
@@ -269,14 +321,15 @@ remotion/          Remotion + Three.js video renderer
 ## Known limitations
 
 1. **Remotion render requires a display** — in headless CI, set `DISPLAY=:0` or use `xvfb-run`. The Docker image handles this automatically.
-2. **Mobile responsive demo** — the phone-frame scene is built but `has_responsive_mobile` must be true in the plan; currently the planner only sets it when it detects responsive CSS in the repo.
-3. **Music ducking** — background music is not implemented yet. It is planned for a later phase.
-4. **Long repos** — repos with >80 relevant source files are truncated for the LLM context window. This is intentional; the planner reads enough to understand structure and flows.
+2. **Mobile responsive demo** — when the plan sets `has_responsive_mobile`, the pipeline records a 390×844 mobile pass and uses the phone frame. A flow with no mobile capture falls back to the laptop frame.
+3. **Caption burn-in** — captions are burned with ffmpeg when the build has libass (`subtitles` filter); otherwise the pipeline renders captioned Remotion chunks. Word highlighting works in both paths.
+4. **Music ducking** — background music uses ffmpeg `sidechaincompress` under narration. The music is mixed into the final outputs after scene chunks render.
+5. **Long repos** — repos with >80 relevant source files are truncated for the LLM context window. This is intentional; the planner reads enough to understand structure and flows.
 
 ---
 
 ## Top 3 next improvements
 
-1. **True sidechain music ducking** using ffmpeg's `sidechaincompress` filter for broadcast-quality audio.
-2. **Automatic mobile demo scene** — detect `@media` queries in CSS and automatically record a second pass at 390×844 with the phone-frame scene.
-3. **Remotion Lambda rendering** for 10× faster cloud renders — Remotion has first-class AWS Lambda support that would cut render time from ~10 min to ~60s.
+1. **Web UI** — upload a deck and repo URL, preview, and download from a browser.
+2. **Remotion Lambda rendering** for faster cloud renders.
+3. **Bilingual voice-over** — generate a translated voice track from the same script.

@@ -150,9 +150,12 @@ class FlowCapture:
 class DemoCapture:
     """Records Playwright browser flows."""
 
-    def __init__(self, output_dir: Path, mask_sensitive: bool = True) -> None:
+    def __init__(
+        self, output_dir: Path, mask_sensitive: bool = True, mobile: bool = False
+    ) -> None:
         self.output_dir = output_dir
         self.mask_sensitive = mask_sensitive
+        self.mobile = mobile
         output_dir.mkdir(parents=True, exist_ok=True)
 
     def capture_flow_sync(self, flow: DemoFlow, base_url: str) -> FlowCapture:
@@ -161,8 +164,9 @@ class DemoCapture:
 
     async def capture_flow(self, flow: DemoFlow, base_url: str) -> FlowCapture:
         """Record one demo flow. Returns FlowCapture with video path."""
-        cache_key = _flow_cache_key(flow, base_url)
-        video_path = self.output_dir / f"{flow.name}_{cache_key}.webm"
+        cache_key = _flow_cache_key(flow, base_url, mobile=self.mobile)
+        suffix = "_mobile" if self.mobile else ""
+        video_path = self.output_dir / f"{flow.name}{suffix}_{cache_key}.webm"
         if video_path.exists():
             logger.info("Demo cache hit: %s", video_path)
             sidecar = video_path.with_suffix(".json")
@@ -176,7 +180,7 @@ class DemoCapture:
         capture = FlowCapture(flow_name=flow.name, video_path=video_path)
 
         async with async_playwright() as pw:
-            async with _clean_browser(pw, video_path.parent) as (context, _):
+            async with _clean_browser(pw, video_path.parent, mobile=self.mobile) as (context, _):
                 page = await context.new_page()
                 start_url = base_url.rstrip("/") + flow.start_url
                 try:
@@ -339,9 +343,17 @@ class DemoCapture:
 
 @asynccontextmanager
 async def _clean_browser(
-    pw: Playwright, video_dir: Path
+    pw: Playwright, video_dir: Path, mobile: bool = False
 ) -> AsyncGenerator[tuple[BrowserContext, Any], None]:
     """Launch a clean Chromium with no bookmarks, extensions, or banners."""
+    if mobile:
+        window_size = "390,844"
+        viewport = {"width": 390, "height": 844}
+        record_size = {"width": 780, "height": 1688}
+    else:
+        window_size = "1920,1080"
+        viewport = {"width": 1920, "height": 1080}
+        record_size = {"width": 1920, "height": 1080}
     browser = await pw.chromium.launch(
         headless=True,
         args=[
@@ -352,14 +364,14 @@ async def _clean_browser(
             "--disable-infobars",
             "--disable-translate",
             "--disable-features=TranslateUI",
-            "--window-size=1920,1080",
+            f"--window-size={window_size}",
         ],
     )
     context = await browser.new_context(
-        viewport={"width": 1920, "height": 1080},
+        viewport=viewport,
         device_scale_factor=2,
         record_video_dir=str(video_dir),
-        record_video_size={"width": 1920, "height": 1080},
+        record_video_size=record_size,
     )
 
     # Block cookie consent banners via route interception
@@ -446,6 +458,6 @@ def _resolve_locator(page: Page, target: str):  # type: ignore[no-untyped-def]
     return page.locator(target)
 
 
-def _flow_cache_key(flow: DemoFlow, base_url: str) -> str:
-    data = json.dumps(flow.model_dump()) + base_url
+def _flow_cache_key(flow: DemoFlow, base_url: str, mobile: bool = False) -> str:
+    data = json.dumps(flow.model_dump()) + base_url + ("|mobile" if mobile else "")
     return hashlib.sha256(data.encode()).hexdigest()[:10]

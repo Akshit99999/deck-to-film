@@ -75,6 +75,35 @@ class CaptionsConfig(BaseModel):
         return [lang.lower().strip() for lang in v]
 
 
+class BrandConfig(BaseModel):
+    """One place for colors, fonts, logo, and watermark."""
+
+    colors: list[str] = Field(default_factory=list, description="Brand hex colors")
+    font_heading: str | None = None
+    font_body: str | None = None
+    logo: Path | None = None
+    watermark: Path | None = None
+    watermark_opacity: float = Field(default=0.35, ge=0.05, le=1.0)
+
+    @field_validator("colors", mode="before")
+    @classmethod
+    def normalize_colors(cls, v: list[str]) -> list[str]:
+        return [c if c.startswith("#") else f"#{c}" for c in v]
+
+
+class MusicConfig(BaseModel):
+    """Optional background music, ducked under narration."""
+
+    path: Path | None = None
+    volume: float = Field(default=0.25, ge=0.0, le=1.0)
+    fade_in_secs: float = Field(default=1.5, ge=0.0, le=10.0)
+    fade_out_secs: float = Field(default=2.5, ge=0.0, le=10.0)
+    duck_threshold: float = Field(default=0.03, gt=0.0, le=1.0)
+    duck_ratio: float = Field(default=8.0, ge=1.0, le=20.0)
+    attack_ms: int = Field(default=5, ge=0, le=200)
+    release_ms: int = Field(default=350, ge=0, le=2000)
+
+
 class RenderConfig(BaseModel):
     width: int = 1920
     height: int = 1080
@@ -87,6 +116,8 @@ class RenderConfig(BaseModel):
     build_dir: Path = Path("build")
     low_res_preview: bool = False  # 1280x720 for quick preview
     gl: str | None = None  # Optional Remotion --gl renderer (e.g. angle, swangle)
+    export_thumbnails: bool = True
+    social_cutdowns: list[int] = Field(default_factory=lambda: [60, 15])
 
 
 class PacingConfig(BaseModel):
@@ -125,6 +156,8 @@ class Settings(BaseSettings):
     voice: VoiceConfig = Field(default_factory=VoiceConfig)
     captions: CaptionsConfig = Field(default_factory=CaptionsConfig)
     render: RenderConfig = Field(default_factory=RenderConfig)
+    brand: BrandConfig = Field(default_factory=BrandConfig)
+    music: MusicConfig = Field(default_factory=MusicConfig)
     pacing: PacingConfig = Field(default_factory=PacingConfig)
     demo: DemoConfig = Field(default_factory=DemoConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
@@ -239,12 +272,20 @@ def load_config(config_path: Path | None = None) -> Settings:
             data = yaml.safe_load(f) or {}
 
     # Resolve relative paths relative to config file location
-    if config_path and "input" in data:
+    if config_path:
         base = config_path.parent
-        for key in ("pptx", "logo"):
-            if key in data["input"] and data["input"][key]:
-                p = Path(data["input"][key])
-                if not p.is_absolute():
-                    data["input"][key] = str(base / p)
+        for section, keys in (
+            ("input", ("pptx", "logo")),
+            ("brand", ("logo", "watermark")),
+            ("music", ("path",)),
+        ):
+            block = data.get(section)
+            if not isinstance(block, dict):
+                continue
+            for key in keys:
+                if block.get(key):
+                    p = Path(block[key])
+                    if not p.is_absolute():
+                        block[key] = str(base / p)
 
     return Settings(**data)

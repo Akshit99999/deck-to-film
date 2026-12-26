@@ -112,7 +112,7 @@ export const LiveDemoScene: React.FC<SceneProps> = ({
         >
           <DeviceFrame
             videoSrc={resolveAsset(scene.demo_video_path!)}
-            deviceType="laptop"
+            deviceType={scene.device_type || "laptop"}
             actions={actions}
             accentColor={theme.accent}
             durationFrames={durationFrames}
@@ -140,18 +140,9 @@ const FallbackSlides: React.FC<{
 }> = ({ scene, theme, frame, fps }) => {
   const t = easeOutCubic(remap(frame, 0, fps * 0.8, 0, 1));
 
-  const fallbackAsset = (scene.assets && scene.assets.length > 0) ? scene.assets[0] : "slide_002.png";
-  const src = resolveAsset(fallbackAsset);
-  const modules = [
-    ["Dashboard", "Overview & telemetry"],
-    ["Live Cameras", "Multi-feed monitoring"],
-    ["Alerts & Intel", "Threats & evidence"],
-    ["Border Map", "GIS & sensor radar"],
-    ["Netra Nain", "3D intelligence"],
-    ["Operations Analytics", "Readiness & response"],
-    ["Guard Duty & Log", "Sentries & handover"],
-    ["Camera Settings", "Power & sensitivity"],
-  ];
+  const assets: string[] = (scene.assets || []).filter((a: string) => a.endsWith(".png")).slice(0, 3);
+  const src = assets.length > 0 ? resolveAsset(assets[0]) : "";
+  const bullets: string[] = scene.bullets || [];
 
   return (
     <div
@@ -163,19 +154,20 @@ const FallbackSlides: React.FC<{
         alignItems: "center", justifyContent: "center", padding: "150px 118px 80px",
       }}
     >
-      <div style={{ display: "grid", gridTemplateColumns: "0.95fr 1.05fr", width: "100%", maxWidth: 1520, gap: 42, alignItems: "center", opacity: t, transform: `translateY(${(1 - t) * 24}px)` }}>
-        <div style={{ position: "relative", border: `1px solid ${withAlpha(theme.accent, 0.42)}`, borderRadius: 18, overflow: "hidden", background: "#0b0e16", boxShadow: `0 30px 72px rgba(0,0,0,.58), 0 0 42px ${withAlpha(theme.accent, 0.15)}` }}>
-          {src ? <img src={src} style={{ width: "100%", display: "block" }} alt="BorderLens platform" /> : <div style={{ aspectRatio: "16 / 10" }} />}
-          <div style={{ position: "absolute", inset: 0, background: "linear-gradient(135deg, rgba(255,255,255,.13), transparent 28%, transparent)" }} />
-          <div style={{ position: "absolute", left: 18, bottom: 18, padding: "8px 12px", background: "rgba(5,8,13,.78)", border: `1px solid ${withAlpha(theme.accent, 0.45)}`, color: "#f5f7fb", font: "800 14px Inter, sans-serif", letterSpacing: ".08em", textTransform: "uppercase" }}>BorderLens command suite</div>
-        </div>
+      <div style={{ display: "grid", gridTemplateColumns: src ? "0.95fr 1.05fr" : "1fr", width: "100%", maxWidth: 1520, gap: 42, alignItems: "center", opacity: t, transform: `translateY(${(1 - t) * 24}px)` }}>
+        {src ? (
+          <div style={{ position: "relative", border: `1px solid ${withAlpha(theme.accent, 0.42)}`, borderRadius: 18, overflow: "hidden", background: "#0b0e16", boxShadow: `0 30px 72px rgba(0,0,0,.58), 0 0 42px ${withAlpha(theme.accent, 0.15)}` }}>
+            <img src={src} style={{ width: "100%", display: "block" }} alt={scene.heading} />
+            <div style={{ position: "absolute", inset: 0, background: "linear-gradient(135deg, rgba(255,255,255,.13), transparent 28%, transparent)" }} />
+          </div>
+        ) : null}
         <div>
-          <div style={{ color: theme.accent, font: "800 16px Inter, sans-serif", letterSpacing: ".14em", textTransform: "uppercase", marginBottom: 14 }}>Full platform layout</div>
-          <h3 style={{ color: theme.text, fontFamily: theme.fontHeading, fontSize: 46, lineHeight: 1.05, letterSpacing: "-.035em", margin: "0 0 24px" }}>One operational picture, from signal to response.</h3>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-            {modules.map(([name, description], index) => {
-              const item = easeOutCubic(remap(frame, fps * (0.22 + index * 0.06), fps * (0.65 + index * 0.06), 0, 1));
-              return <div key={name} style={{ padding: "13px 15px", borderRadius: 11, background: "rgba(255,255,255,.055)", border: `1px solid ${withAlpha("#ffffff", 0.1)}`, opacity: item, transform: `translateX(${(1 - item) * 16}px)` }}><div style={{ color: theme.text, font: "700 17px Inter, sans-serif" }}>{name}</div><div style={{ color: theme.textMuted, font: "500 13px Inter, sans-serif", marginTop: 4 }}>{description}</div></div>;
+          <div style={{ color: theme.accent, font: "800 16px Inter, sans-serif", letterSpacing: ".14em", textTransform: "uppercase", marginBottom: 14 }}>Live Demo</div>
+          <h3 style={{ color: theme.text, fontFamily: theme.fontHeading, fontSize: 46, lineHeight: 1.05, letterSpacing: "-.035em", margin: "0 0 24px" }}>{scene.heading}</h3>
+          <div style={{ display: "grid", gap: 10 }}>
+            {bullets.map((item, index) => {
+              const appear = easeOutCubic(remap(frame, fps * (0.22 + index * 0.06), fps * (0.65 + index * 0.06), 0, 1));
+              return <div key={index} style={{ padding: "13px 15px", borderRadius: 11, background: "rgba(255,255,255,.055)", border: `1px solid ${withAlpha("#ffffff", 0.1)}`, opacity: appear, transform: `translateX(${(1 - appear) * 16}px)`, color: theme.text, font: "700 17px Inter, sans-serif" }}>{item}</div>;
             })}
           </div>
         </div>

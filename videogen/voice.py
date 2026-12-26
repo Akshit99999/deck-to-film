@@ -72,6 +72,16 @@ class VoiceGenerator:
         """Use the scene voice if the plan casts one; else the configured voice."""
         return scene.voice_id or self.voice_cfg.voice_id
 
+    def _scene_speed(self, scene: Scene) -> float:
+        base = getattr(self.voice_cfg, "speed", 1.0)
+        base = float(base) if isinstance(base, (int, float)) else 1.0
+        override = getattr(scene, "voice_speed", None) or 1.0
+        return max(0.5, min(2.0, base * float(override)))
+
+    def _scene_pause_ms(self, scene: Scene) -> int:
+        pause = getattr(scene, "voice_pause_ms", 0) or 0
+        return int(pause) if isinstance(pause, (int, float)) else 0
+
     def scene_audio_path(self, scene: Scene) -> Path:
         """Cache path for one scene's audio (same for generate and lookup)."""
         cache_key = _audio_cache_key(
@@ -79,7 +89,8 @@ class VoiceGenerator:
             self._scene_voice_id(scene),
             self.voice_cfg.model,
             self.voice_cfg.provider,
-            self.voice_cfg.speed,
+            self._scene_speed(scene),
+            self._scene_pause_ms(scene),
         )
         return self.output_dir / f"scene_{scene.index:03d}_{cache_key}.mp3"
 
@@ -122,9 +133,13 @@ class VoiceGenerator:
         else:
             raw_path = asyncio.run(self._generate_edge_tts(scene.narration, voice_id=voice_id))
 
-        # Loudness normalize via ffmpeg (no pydub dependency)
+        # Apply speed/pause, then normalize loudness via ffmpeg
         _normalize_loudness_ffmpeg(
-            raw_path, out_path, target_lufs=self.cfg.render.audio_target_lufs
+            raw_path,
+            out_path,
+            target_lufs=self.cfg.render.audio_target_lufs,
+            speed=self._scene_speed(scene),
+            pause_ms=self._scene_pause_ms(scene),
         )
         raw_path.unlink(missing_ok=True)
 
@@ -176,8 +191,9 @@ def _audio_cache_key(
     model: str,
     provider: str = "auto",
     speed: float = 1.0,
+    pause_ms: int = 0,
 ) -> str:
-    data = f"{text}|{voice_id}|{model}|{provider}|{speed}"
+    data = f"{text}|{voice_id}|{model}|{provider}|{speed}|{pause_ms}"
     return hashlib.sha256(data.encode()).hexdigest()[:12]
 
 
@@ -196,12 +212,24 @@ def _measure_duration(path: Path) -> float:
     return 0.0
 
 
-def _normalize_loudness_ffmpeg(src: Path, dst: Path, target_lufs: float = -16.0) -> None:
-    """Normalize audio loudness using ffmpeg loudnorm filter."""
+def _normalize_loudness_ffmpeg(
+    src: Path,
+    dst: Path,
+    target_lufs: float = -16.0,
+    speed: float = 1.0,
+    pause_ms: int = 0,
+) -> None:
+    """Apply speed and pause, then normalize loudness using ffmpeg."""
+    filters: list[str] = []
+    if abs(speed - 1.0) > 0.001:
+        filters.append(f"atempo={speed:.3f}")
+    if pause_ms > 0:
+        filters.append(f"apad=pad_dur={pause_ms / 1000:.3f}")
+    filters.append(f"loudnorm=I={target_lufs}:TP=-1.5:LRA=11")
     result = subprocess.run(
         [
             "ffmpeg", "-y", "-i", str(src),
-            "-af", f"loudnorm=I={target_lufs}:TP=-1.5:LRA=11",
+            "-af", ",".join(filters),
             "-ar", "44100", "-ac", "2",
             str(dst),
         ],

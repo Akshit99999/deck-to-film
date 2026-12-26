@@ -46,6 +46,11 @@ class Pipeline:
         self.output_dir = cfg.render.output_dir
         self.remotion_dir = Path(__file__).parent.parent / "remotion"
 
+        # Apply video-type preset defaults (length, tone, pacing, caption size)
+        from videogen.presets import apply_preset
+
+        apply_preset(cfg)
+
         # Setup logging
         logging.basicConfig(
             level=logging.INFO,
@@ -150,6 +155,15 @@ class Pipeline:
         demo_dir.mkdir(parents=True, exist_ok=True)
 
         capture = DemoCapture(output_dir=demo_dir, mask_sensitive=self.cfg.demo.mask_sensitive)
+        mobile_capture = (
+            DemoCapture(
+                output_dir=demo_dir,
+                mask_sensitive=self.cfg.demo.mask_sensitive,
+                mobile=True,
+            )
+            if plan.has_responsive_mobile
+            else None
+        )
         demo_videos: dict[str, Path] = {}
 
         live_url = cfg_input.live_url
@@ -166,6 +180,16 @@ class Pipeline:
                     )
                 else:
                     console.print(f"[red]✗ {flow.name}: capture failed[/red]")
+
+                if mobile_capture is not None:
+                    console.print(f"[cyan]Capturing mobile flow: {flow.name}[/cyan]")
+                    mobile = mobile_capture.capture_flow_sync(flow, base_url)
+                    if mobile.video_path.exists():
+                        demo_videos[f"{flow.name}_mobile"] = mobile.video_path
+                        console.print(
+                            f"[green]✓ {flow.name} (mobile): "
+                            f"{mobile.duration_ms/1000:.1f}s[/green]"
+                        )
 
         # Write demo script JSON
         demo_script_path = demo_dir / "demo_script.json"
@@ -330,9 +354,19 @@ class Pipeline:
         if not demo_dir.exists():
             return result
         for flow in plan.demo_flows:
-            matches = list(demo_dir.glob(f"{flow.name}_*.webm"))
-            if matches:
-                result[flow.name] = max(matches, key=lambda p: p.stat().st_mtime)
+            desktop = [
+                p
+                for p in demo_dir.glob(f"{flow.name}_*.webm")
+                if "_mobile_" not in p.name
+            ]
+            if desktop:
+                result[flow.name] = max(desktop, key=lambda p: p.stat().st_mtime)
+            if plan.has_responsive_mobile:
+                mobile = list(demo_dir.glob(f"{flow.name}_mobile_*.webm"))
+                if mobile:
+                    result[f"{flow.name}_mobile"] = max(
+                        mobile, key=lambda p: p.stat().st_mtime
+                    )
         return result
 
     def _print_summary(self, video_path: Path) -> None:

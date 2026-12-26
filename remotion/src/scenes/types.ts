@@ -21,6 +21,7 @@ export interface SceneData {
   duration_secs: number;
   demo_video_path?: string;
   demo_actions?: DemoAction[];
+  device_type?: "laptop" | "phone";
 }
 
 export interface DemoAction {
@@ -41,6 +42,8 @@ export interface PlanData {
   font_body: string;
   has_responsive_mobile: boolean;
   logo_path?: string;
+  watermark_path?: string;
+  watermark_opacity?: number;
 }
 
 export interface SceneProps {

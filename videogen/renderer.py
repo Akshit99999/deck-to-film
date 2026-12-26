@@ -19,9 +19,11 @@ from pathlib import Path
 
 from rich.console import Console
 
+from videogen.audio_mix import mix_background_music
 from videogen.caption_burn import burn_captions, has_subtitle_filter
 from videogen.config import RenderConfig, Settings
 from videogen.planner import VideoPlan
+from videogen.social import make_social_cutdowns
 from videogen.voice import SceneAudio
 
 logger = logging.getLogger(__name__)
@@ -100,6 +102,7 @@ class Renderer:
 
         clean_out = output_dir / "video_clean.mp4"
         self._concat(clean_chunks, clean_out)
+        self._maybe_mix_music(clean_out, output_dir, plan, scene_audios)
 
         # 2. Captioned output: burn with ffmpeg when possible, else Remotion
         captioned_out = output_dir / "video_captioned.mp4"
@@ -161,6 +164,7 @@ class Renderer:
                     cap_chunks.append(chunk)
                     offset += float(scene.get("duration_secs") or 10.0)
                 self._concat(cap_chunks, captioned_out)
+                self._maybe_mix_music(captioned_out, output_dir, plan, scene_audios)
             else:
                 shutil.copy2(clean_out, captioned_out)
 
@@ -169,6 +173,15 @@ class Renderer:
             self._embed_srt(captioned_out, srt_path, output_dir / "video_subtitled.mp4")
 
         self._make_contact_sheet(captioned_out, output_dir / "contact_sheet.jpg")
+
+        # 4. Poster/thumbnails and social cut-downs
+        if getattr(self.render_cfg, "export_thumbnails", True):
+            self._export_thumbnails(captioned_out, output_dir, plan, scene_audios)
+        cutdowns = getattr(self.render_cfg, "social_cutdowns", []) or []
+        if cutdowns:
+            make_social_cutdowns(
+                captioned_out, plan, scene_audios, output_dir, list(cutdowns)
+            )
 
         return captioned_out
 
@@ -198,8 +211,12 @@ class Renderer:
                 10.0,
             )
             if scene.demo_flow and scene.demo_flow in demo_videos:
-                demo_path = demo_videos[scene.demo_flow]
+                mobile_key = f"{scene.demo_flow}_mobile"
+                use_mobile = plan.has_responsive_mobile and mobile_key in demo_videos
+                demo_path = demo_videos[mobile_key] if use_mobile else demo_videos[scene.demo_flow]
                 s["demo_video_path"] = f"build/demo/{Path(demo_path).name}"
+                if use_mobile:
+                    s["device_type"] = "phone"
                 # Use the capture sidecar to make intentional camera moves around
                 # real interactions, without runtime filesystem reads in Remotion.
                 sidecar = demo_path.with_suffix(".json")
@@ -217,11 +234,12 @@ class Renderer:
             except OSError:
                 logger.warning("Could not read caption file: %s", srt_path)
 
-        logo_path = ""
-        if self.cfg.input and self.cfg.input.logo:
-            logo_src = Path(self.cfg.input.logo)
-            if logo_src.exists():
-                logo_path = f"logo{logo_src.suffix.lower()}"
+        logo_src = self._brand_logo()
+        logo_path = f"logo{logo_src.suffix.lower()}" if logo_src else ""
+        watermark_src = self._brand_watermark()
+        watermark_path = f"watermark{watermark_src.suffix.lower()}" if watermark_src else ""
+        brand = getattr(self.cfg, "brand", None)
+        watermark_opacity = getattr(brand, "watermark_opacity", 0.35)
 
         return {
             "plan": {
@@ -233,6 +251,8 @@ class Renderer:
                 "has_responsive_mobile": plan.has_responsive_mobile,
                 "srt_content": srt_content,
                 "logo_path": logo_path,
+                "watermark_path": watermark_path,
+                "watermark_opacity": watermark_opacity,
             },
             "scenes": scenes_data,
             "srt_path": str(srt_path) if srt_path else "",
@@ -240,6 +260,105 @@ class Renderer:
             "height": self.render_cfg.height,
             "fps": self.render_cfg.fps,
         }
+
+    # ------------------------------------------------------------------
+    # Brand, music, thumbnails
+    # ------------------------------------------------------------------
+
+    def _brand_logo(self) -> Path | None:
+        brand = getattr(self.cfg, "brand", None)
+        logo = getattr(brand, "logo", None) if brand else None
+        if not logo:
+            logo = self.cfg.input.logo if self.cfg.input else None
+        return Path(logo) if logo and Path(logo).exists() else None
+
+    def _brand_watermark(self) -> Path | None:
+        brand = getattr(self.cfg, "brand", None)
+        watermark = getattr(brand, "watermark", None) if brand else None
+        return Path(watermark) if watermark and Path(watermark).exists() else None
+
+    def _maybe_mix_music(
+        self,
+        clean_out: Path,
+        output_dir: Path,
+        plan: VideoPlan,
+        scene_audios: list[SceneAudio],
+    ) -> None:
+        music = getattr(self.cfg, "music", None)
+        music_path = getattr(music, "path", None) if music else None
+        if not music_path or not Path(music_path).exists():
+            return
+        duration = sum(a.duration_secs for a in scene_audios) or None
+        temp_out = output_dir / ".video_clean_music.mp4"
+        ok = mix_background_music(
+            clean_out,
+            temp_out,
+            Path(music_path),
+            duration=duration,
+            volume=float(getattr(music, "volume", 0.25)),
+            fade_in_secs=float(getattr(music, "fade_in_secs", 1.5)),
+            fade_out_secs=float(getattr(music, "fade_out_secs", 2.5)),
+            duck_threshold=float(getattr(music, "duck_threshold", 0.03)),
+            duck_ratio=float(getattr(music, "duck_ratio", 8.0)),
+            attack_ms=int(getattr(music, "attack_ms", 5)),
+            release_ms=int(getattr(music, "release_ms", 350)),
+        )
+        if ok:
+            temp_out.replace(clean_out)
+        else:
+            temp_out.unlink(missing_ok=True)
+
+    def _export_thumbnails(
+        self,
+        video_path: Path,
+        output_dir: Path,
+        plan: VideoPlan,
+        scene_audios: list[SceneAudio],
+    ) -> None:
+        duration = _get_video_duration(video_path)
+        if duration <= 0:
+            return
+        thumbs_dir = output_dir / "thumbnails"
+        thumbs_dir.mkdir(parents=True, exist_ok=True)
+
+        poster_time: float | None = None
+        offset = 0.0
+        for scene in plan.scenes:
+            dur = next(
+                (a.duration_secs for a in scene_audios if a.scene_index == scene.index),
+                10.0,
+            )
+            if scene.type == "title":
+                poster_time = offset + dur * 0.65
+                break
+            offset += dur
+        if poster_time is None or poster_time >= duration:
+            poster_time = duration * 0.2
+        self._grab_frame(video_path, poster_time, output_dir / "poster.png")
+
+        for i, fraction in enumerate((0.2, 0.4, 0.6, 0.8), start=1):
+            self._grab_frame(
+                video_path, duration * fraction, thumbs_dir / f"thumb_{i:02d}.png"
+            )
+
+    def _grab_frame(self, video_path: Path, secs: float, output_path: Path) -> None:
+        result = subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-ss",
+                f"{max(0.0, secs):.2f}",
+                "-i",
+                str(video_path),
+                "-frames:v",
+                "1",
+                str(output_path),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            logger.warning("Frame export failed (%s): %s", output_path, result.stderr[-150:])
 
     # ------------------------------------------------------------------
     # Assets
@@ -279,9 +398,12 @@ class Renderer:
             for p in demo_dir.glob("*.webm"):
                 shutil.copy2(p, public_dir / "build" / "demo" / p.name)
 
-        logo = self.cfg.input.logo if self.cfg.input else None
-        if logo and Path(logo).exists():
-            shutil.copy2(logo, public_dir / f"logo{Path(logo).suffix.lower()}")
+        logo = self._brand_logo()
+        if logo:
+            shutil.copy2(logo, public_dir / f"logo{logo.suffix.lower()}")
+        watermark = self._brand_watermark()
+        if watermark:
+            shutil.copy2(watermark, public_dir / f"watermark{watermark.suffix.lower()}")
 
     # ------------------------------------------------------------------
     # Scene-level cache and rendering

@@ -9,10 +9,12 @@ import {
   Composition,
   AbsoluteFill,
   Sequence,
+  Img,
   useCurrentFrame,
   useVideoConfig,
   getInputProps,
 } from "remotion";
+import { resolveAsset } from "./lib/assets";
 import { buildTheme, withAlpha } from "./lib/theme";
 import { easeInOutCubic, remap } from "./lib/easing";
 import { CaptionOverlay } from "./components/CaptionOverlay";
@@ -141,6 +143,20 @@ const VideoComposition: React.FC<VideoProps & { withCaptions: boolean }> = ({
           </Sequence>
         );
       })}
+      {plan.watermark_path ? (
+        <Img
+          src={resolveAsset(plan.watermark_path)}
+          style={{
+            position: "absolute",
+            top: 32,
+            right: 36,
+            height: 52,
+            objectFit: "contain",
+            opacity: plan.watermark_opacity ?? 0.35,
+            zIndex: 999,
+          }}
+        />
+      ) : null}
     </AbsoluteFill>
   );
 };
