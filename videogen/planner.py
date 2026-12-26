@@ -14,14 +14,11 @@ import re
 from pathlib import Path
 from typing import Any, Literal
 
-from google import genai
-from google.genai import types as genai_types
 from pydantic import BaseModel, Field, field_validator, model_validator
 from rich.console import Console
-from rich.progress import Progress, SpinnerColumn, TextColumn
-from tenacity import retry, stop_after_attempt, wait_exponential
 
-from videogen.config import LLMConfig, Settings
+from videogen.config import Settings
+from videogen.llm import LLMClient
 from videogen.ingest.pptx_parser import ParsedDeck
 from videogen.ingest.repo_analyzer import RepoAnalysis
 
@@ -150,6 +147,7 @@ STRICT RULES:
 10. Live-demo scenes need a real flow that lasts approximately as long as their narration. Include short holds after each page change so viewers can read the actual interface, and combine related routes into an overview tour when that improves coverage.
 11. Voice casting: use only the voice names given in the configuration. If the user asks for multiple speakers, assign one consistent voice to each speaker. If no multi-voice casting is requested, set voice_id to null for every scene so the default voice is used.
 12. Keep all content specific to the supplied deck and repository. Do not use names, roles, or product areas from outside those sources.
+13. Keep each scene inside the scene length bounds given in Configuration. Keep the total narration close to the target length.
 """
 
 _USER_TEMPLATE = """
@@ -161,6 +159,7 @@ _USER_TEMPLATE = """
 
 ## Configuration
 - Target length: {target_secs} seconds ({target_mins:.1f} minutes)
+- Scene length bounds: {scene_min}-{scene_max} seconds each (total tolerance ±{total_tolerance}s)
 - Voice: {voice_id}
 - Brand colors: {brand_colors}
 - Available demo credentials: {demo_creds}
@@ -239,10 +238,10 @@ _CRITIC_SYSTEM = """You are a video script quality reviewer.
 You receive a scene plan JSON and the original sources.
 Check for:
 1. Factual drift — any claim not supported by deck or repo
-2. Pacing — scenes < 8s or > 45s of narration
+2. Pacing — any scene outside the given scene length bounds
 3. Repetition — same point made in multiple scenes
 4. Demo feasibility — steps targeting elements unlikely to exist
-5. Total duration vs target (±30s is acceptable)
+5. Total duration vs target (outside the given tolerance)
 Return the CORRECTED JSON (same schema). Fix issues, don't just flag them.
 Return ONLY the corrected JSON.
 """
@@ -257,10 +256,7 @@ class Planner:
 
     def __init__(self, cfg: Settings) -> None:
         self.cfg = cfg
-        self.llm = LLMConfig() if cfg.llm is None else cfg.llm
-        import os
-        gemini_key = cfg.gemini_api_key or os.environ.get("GEMINI_API_KEY", "")
-        self._client = genai.Client(api_key=gemini_key)
+        self.llm_client = LLMClient(cfg)
 
     def cache_key(self, deck: ParsedDeck, analysis: RepoAnalysis) -> str:
         """Cache key for a plan: input text, repo analysis, and user directives."""
@@ -326,11 +322,15 @@ class Planner:
             tone_value if isinstance(tone_value, str) and tone_value else "engaging"
         )
 
+        scene_min, scene_max, total_tolerance = _pacing(self.cfg)
         user_prompt = _USER_TEMPLATE.format(
             deck_text=deck.full_text[:12000],
             repo_json=json.dumps(analysis.to_dict(), indent=2),
             target_secs=target_secs,
             target_mins=target_secs / 60,
+            scene_min=scene_min,
+            scene_max=scene_max,
+            total_tolerance=total_tolerance,
             voice_id=self.cfg.voice.voice_id,
             brand_colors=", ".join(brand_colors),
             demo_creds=", ".join(demo_creds) if demo_creds else "none provided",
@@ -341,10 +341,12 @@ class Planner:
 
         # Cost estimate
         input_tokens = _estimate_tokens(user_prompt)
-        estimated_cost = (input_tokens / 1_000_000) * 0.30  # Gemini 2.5 Flash input ~$0.30/M tokens
+        estimated_cost = (
+            input_tokens / 1_000_000
+        ) * self.llm_client.input_cost_per_million
         console.print(
             f"[cyan]Plan generation estimate:[/cyan] ~{input_tokens:,} tokens, "
-            f"~${estimated_cost:.3f} (two passes)"
+            f"~${estimated_cost:.3f} ({self.llm_client.describe()}, two passes)"
         )
 
         if dry_run:
@@ -353,67 +355,44 @@ class Planner:
 
         # First pass
         console.print("[cyan]Generating scene plan (pass 1/2)...[/cyan]")
-        raw_json = self._call_llm(
+        raw_json = self.llm_client.complete(
             system=_SYSTEM,
             user=user_prompt,
-            max_tokens=self.llm.max_tokens,
+            max_tokens=self.llm_client.max_tokens,
         )
         plan = _parse_plan_json(raw_json)
+        plan.total_target_secs = target_secs
 
         # Critic pass
         console.print("[cyan]Running critic pass (pass 2/2)...[/cyan]")
         try:
             critic_prompt = (
+                f"PACING: each scene must be {scene_min}-{scene_max} seconds; "
+                f"total target is {target_secs} seconds (±{total_tolerance}s).\n\n"
                 f"ORIGINAL SOURCES:\n{deck.full_text[:6000]}\n\n"
                 f"PLAN:\n{json.dumps(plan.model_dump(), indent=2)}"
             )
-            raw_json2 = self._call_llm(
+            raw_json2 = self.llm_client.complete(
                 system=_CRITIC_SYSTEM,
                 user=critic_prompt,
-                max_tokens=self.llm.max_tokens,
+                max_tokens=self.llm_client.max_tokens,
             )
             plan = _parse_plan_json(raw_json2)
+            plan.total_target_secs = target_secs
         except Exception as err:
             logger.warning("Critic pass failed or truncated (%s); keeping initial plan.", err)
             console.print(f"[yellow]Critic pass failed ({err}); proceeding with pass 1 plan.[/yellow]")
+
+        # Validate references before saving
+        issues = validate_plan(plan)
+        for issue in issues:
+            logger.warning("Plan check: %s", issue)
 
         # Write plan
         plan_path.write_text(plan.model_dump_json(indent=2))
         cache_meta_path.write_text(json.dumps({"cache_key": cache_key}))
         logger.info("Plan written to %s (%d scenes)", plan_path, len(plan.scenes))
         return plan
-
-    @retry(
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=2, max=15),
-    )
-    def _call_llm(self, system: str, user: str, max_tokens: int) -> str:
-        """Call Gemini API (native SDK) with automatic model fallback and retry."""
-        candidates = [self.llm.model, "gemini-2.5-flash"]
-        # deduplicate while preserving order
-        unique_models = list(dict.fromkeys(candidates))
-
-        last_err = None
-        for model_name in unique_models:
-            try:
-                logger.info("Calling Gemini model %s...", model_name)
-                response = self._client.models.generate_content(
-                    model=model_name,
-                    contents=user,
-                    config=genai_types.GenerateContentConfig(
-                        system_instruction=system,
-                        thinking_config=genai_types.ThinkingConfig(thinking_budget=0),
-                        max_output_tokens=max_tokens,
-                        temperature=self.llm.temperature,
-                    ),
-                )
-                if response.text:
-                    return response.text
-            except Exception as e:
-                logger.warning("Model %s failed: %s. Trying fallback...", model_name, e)
-                last_err = e
-
-        raise last_err or RuntimeError("All Gemini models failed")
 
 
 # ---------------------------------------------------------------------------
@@ -443,6 +422,48 @@ def _hash_inputs(*parts: str) -> str:
 def _estimate_tokens(text: str) -> int:
     """Rough token estimate: ~4 chars per token."""
     return len(text) // 4
+
+
+def _pacing(cfg: Settings) -> tuple[int, int, int]:
+    """Return (scene_min_secs, scene_max_secs, total_tolerance_secs)."""
+    pacing = getattr(cfg, "pacing", None)
+    values = []
+    for field, default in (
+        ("scene_min_secs", 8),
+        ("scene_max_secs", 45),
+        ("total_tolerance_secs", 30),
+    ):
+        value = getattr(pacing, field, None)
+        values.append(int(value) if isinstance(value, int) else default)
+    return values[0], values[1], values[2]
+
+
+def validate_plan(plan: VideoPlan) -> list[str]:
+    """Check cross-references that the schema alone cannot catch.
+
+    Returns a list of readable problems. An empty list means the plan is sound.
+    """
+    issues: list[str] = []
+    seen_indices: set[int] = set()
+    flow_names = {flow.name for flow in plan.demo_flows}
+
+    for scene in plan.scenes:
+        if scene.index in seen_indices:
+            issues.append(f"Scene index {scene.index} is duplicated")
+        seen_indices.add(scene.index)
+        if not scene.heading.strip():
+            issues.append(f"Scene {scene.index} has an empty heading")
+        if scene.type == "live_demo":
+            if not scene.demo_flow:
+                issues.append(f"Scene {scene.index} is a live_demo scene but has no demo_flow")
+            elif scene.demo_flow not in flow_names:
+                issues.append(
+                    f"Scene {scene.index} uses demo_flow '{scene.demo_flow}' "
+                    "which is not in demo_flows"
+                )
+        if scene.type == "stat" and not (scene.stat_value or "").strip():
+            issues.append(f"Scene {scene.index} is a stat scene but has no stat_value")
+    return issues
 
 
 def _dummy_plan(target_secs: int, voice_id: str) -> VideoPlan:

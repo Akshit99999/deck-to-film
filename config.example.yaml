@@ -45,12 +45,19 @@ render:
   audio_target_lufs: -16.0
   output_dir: out
   build_dir: build
+  gl:                    # Optional Remotion --gl renderer (angle, swangle, egl, swiftshader)
+
+pacing:
+  scene_min_secs: 8      # Shortest allowed scene
+  scene_max_secs: 45     # Longest allowed scene
+  total_tolerance_secs: 30  # Allowed gap from target length
 
 demo:
   max_flows: 5           # Maximum demo flows to record
   mask_sensitive: true   # Blur emails, tokens, keys in demo footage
 
 llm:
+  provider: auto        # auto | gemini | anthropic
   model: gemini-2.5-flash
   max_tokens: 8192
   temperature: 0.3

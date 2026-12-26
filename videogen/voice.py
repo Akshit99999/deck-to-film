@@ -68,19 +68,42 @@ class VoiceGenerator:
 
         return results
 
-    def _generate_scene(self, scene: Scene) -> SceneAudio:
-        """Generate audio for one scene, with caching."""
-        # Use the scene voice if the plan casts one; otherwise use the configured voice.
-        voice_id = scene.voice_id or self.voice_cfg.voice_id
+    def _scene_voice_id(self, scene: Scene) -> str:
+        """Use the scene voice if the plan casts one; else the configured voice."""
+        return scene.voice_id or self.voice_cfg.voice_id
 
+    def scene_audio_path(self, scene: Scene) -> Path:
+        """Cache path for one scene's audio (same for generate and lookup)."""
         cache_key = _audio_cache_key(
             scene.narration,
-            voice_id,
+            self._scene_voice_id(scene),
             self.voice_cfg.model,
             self.voice_cfg.provider,
             self.voice_cfg.speed,
         )
-        out_path = self.output_dir / f"scene_{scene.index:03d}_{cache_key}.mp3"
+        return self.output_dir / f"scene_{scene.index:03d}_{cache_key}.mp3"
+
+    def load_cached(self, plan: VideoPlan) -> list[SceneAudio] | None:
+        """Return cached audio for every scene, or None if any file is missing."""
+        results: list[SceneAudio] = []
+        for scene in plan.scenes:
+            path = self.scene_audio_path(scene)
+            if not path.exists():
+                return None
+            results.append(
+                SceneAudio(
+                    scene_index=scene.index,
+                    audio_path=path,
+                    duration_secs=_measure_duration(path),
+                    text=scene.narration,
+                )
+            )
+        return results
+
+    def _generate_scene(self, scene: Scene) -> SceneAudio:
+        """Generate audio for one scene, with caching."""
+        voice_id = self._scene_voice_id(scene)
+        out_path = self.scene_audio_path(scene)
 
         if out_path.exists():
             duration = _measure_duration(out_path)

@@ -86,6 +86,13 @@ class RenderConfig(BaseModel):
     output_dir: Path = Path("out")
     build_dir: Path = Path("build")
     low_res_preview: bool = False  # 1280x720 for quick preview
+    gl: str | None = None  # Optional Remotion --gl renderer (e.g. angle, swangle)
+
+
+class PacingConfig(BaseModel):
+    scene_min_secs: int = Field(default=8, ge=1, le=120, description="Shortest allowed scene length")
+    scene_max_secs: int = Field(default=45, ge=2, le=300, description="Longest allowed scene length")
+    total_tolerance_secs: int = Field(default=30, ge=0, le=120, description="Allowed gap from target length")
 
 
 class DemoConfig(BaseModel):
@@ -102,6 +109,7 @@ class DemoConfig(BaseModel):
 
 
 class LLMConfig(BaseModel):
+    provider: Literal["auto", "gemini", "anthropic"] = "auto"
     model: str = "gemini-2.5-flash"
     max_tokens: int = 8192
     temperature: float = 0.3
@@ -117,6 +125,7 @@ class Settings(BaseSettings):
     voice: VoiceConfig = Field(default_factory=VoiceConfig)
     captions: CaptionsConfig = Field(default_factory=CaptionsConfig)
     render: RenderConfig = Field(default_factory=RenderConfig)
+    pacing: PacingConfig = Field(default_factory=PacingConfig)
     demo: DemoConfig = Field(default_factory=DemoConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
 

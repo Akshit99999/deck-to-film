@@ -24,7 +24,7 @@ from videogen.demo.capture import DemoCapture
 from videogen.demo.runner import run_site
 from videogen.ingest.pptx_parser import ParsedDeck, parse_pptx, render_slides_to_png
 from videogen.ingest.repo_analyzer import RepoAnalysis, analyze_repo, clone_repo
-from videogen.planner import Planner, VideoPlan
+from videogen.planner import Planner, VideoPlan, validate_plan
 from videogen.qa import run_qa
 from videogen.renderer import Renderer
 from videogen.voice import SceneAudio, VoiceGenerator
@@ -66,7 +66,7 @@ class Pipeline:
         srt_paths = self._stage_captions(plan, scene_audios)
         srt_en = srt_paths.get("en")
         video_path = self._stage_render(plan, scene_audios, demo_videos, srt_en)
-        self._stage_qa(video_path, plan, srt_en, plan)
+        self._stage_qa(video_path, plan, srt_en, scene_audios)
 
         console.print(f"\n[bold green]✓ Done! Output files in {self.output_dir}/[/bold green]")
         self._print_summary(video_path)
@@ -94,9 +94,14 @@ class Pipeline:
 
     def run_render(self) -> Path:
         plan = self._load_plan()
-        scene_audios = self._stage_voice(plan)
+        # Reuse existing voice and captions when they are present and current.
+        scene_audios = self._load_cached_voice(plan)
+        if scene_audios is None:
+            scene_audios = self._stage_voice(plan)
         demo_videos = self._load_demo_videos(plan)
-        srt_paths = self._stage_captions(plan, scene_audios)
+        srt_paths = self._load_cached_captions(plan, scene_audios)
+        if srt_paths is None:
+            srt_paths = self._stage_captions(plan, scene_audios)
         srt_en = srt_paths.get("en")
         return self._stage_render(plan, scene_audios, demo_videos, srt_en)
 
@@ -239,19 +244,27 @@ class Pipeline:
         video_path: Path,
         plan: VideoPlan,
         srt_path: Path | None,
-        plan_obj: VideoPlan,
+        scene_audios: list[SceneAudio] | None = None,
     ) -> None:
         console.rule("[bold]Stage 7: QA[/bold]")
         if self.dry_run or not video_path.exists():
             console.print("[yellow]Skipping QA (dry-run or video not found)[/yellow]")
             return
 
-        script_text = " ".join(s.narration for s in plan_obj.scenes)
+        script_text = " ".join(s.narration for s in plan.scenes)
+        pacing = self.cfg.pacing
         result = run_qa(
             video_path=video_path,
             target_duration_secs=plan.total_target_secs,
             srt_path=srt_path,
             script_text=script_text,
+            scene_durations=[
+                (a.scene_index, a.duration_secs) for a in (scene_audios or [])
+            ]
+            or None,
+            min_scene_secs=pacing.scene_min_secs,
+            max_scene_secs=pacing.scene_max_secs,
+            duration_tolerance_secs=pacing.total_tolerance_secs,
         )
         if not result.passed:
             console.print(
@@ -268,7 +281,48 @@ class Pipeline:
             raise FileNotFoundError(
                 f"build/plan.json not found. Run `videogen plan` first."
             )
-        return VideoPlan.model_validate_json(plan_path.read_text())
+        try:
+            plan = VideoPlan.model_validate_json(plan_path.read_text())
+        except Exception as exc:  # noqa: BLE001 - show a clear error to the user
+            console.print(f"[bold red]Invalid plan.json:[/bold red] {exc}")
+            raise SystemExit(1) from exc
+        issues = validate_plan(plan)
+        if issues:
+            console.print("[bold red]Plan errors:[/bold red]")
+            for issue in issues:
+                console.print(f"  [red]•[/red] {issue}")
+            raise SystemExit(1)
+        return plan
+
+    def _load_cached_voice(self, plan: VideoPlan) -> list[SceneAudio] | None:
+        gen = VoiceGenerator(self.cfg, self.output_dir)
+        return gen.load_cached(plan)
+
+    def _load_cached_captions(
+        self,
+        plan: VideoPlan,
+        scene_audios: list[SceneAudio],
+    ) -> dict[str, Path] | None:
+        """Return existing caption files if they are newer than the audio."""
+        if not scene_audios:
+            return None
+        en_srt = self.output_dir / "captions_en.srt"
+        if not en_srt.exists():
+            return None
+        newest_audio = max(
+            (a.audio_path.stat().st_mtime for a in scene_audios if a.audio_path.exists()),
+            default=0.0,
+        )
+        if en_srt.stat().st_mtime < newest_audio:
+            return None
+        result: dict[str, Path] = {"en": en_srt}
+        for lang in self.cfg.captions.languages:
+            if lang == "en":
+                continue
+            path = self.output_dir / f"captions_{lang}.srt"
+            if path.exists():
+                result[lang] = path
+        return result
 
     def _load_demo_videos(self, plan: VideoPlan) -> dict[str, Path]:
         demo_dir = self.build_dir / "demo"

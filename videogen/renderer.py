@@ -1,11 +1,16 @@
 """Renderer — orchestrates Remotion to produce the final video.
 
-Writes build/remotion_props.json, calls `npx remotion render`,
-assembles the contact sheet, and embeds SRT as a soft subtitle track.
+- Renders each scene once (VideoClean) as a cached chunk. Only changed
+  scenes render again.
+- Concatenates chunks into `video_clean.mp4`.
+- Burns captions for `video_captioned.mp4` with ffmpeg when available,
+  otherwise renders captioned scene chunks as a fallback.
+- Embeds the SRT as a soft track for `video_subtitled.mp4`.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import shutil
@@ -13,14 +18,16 @@ import subprocess
 from pathlib import Path
 
 from rich.console import Console
-from rich.progress import Progress, SpinnerColumn, TextColumn
 
+from videogen.caption_burn import burn_captions, has_subtitle_filter
 from videogen.config import RenderConfig, Settings
 from videogen.planner import VideoPlan
 from videogen.voice import SceneAudio
 
 logger = logging.getLogger(__name__)
 console = Console()
+
+_CACHE_VERSION = 2
 
 
 class Renderer:
@@ -41,24 +48,12 @@ class Renderer:
         build_dir: Path,
         dry_run: bool = False,
     ) -> Path:
-        """Render the full video via Remotion.
-
-        Args:
-            plan: The VideoPlan.
-            scene_audios: Voice-over audio per scene.
-            demo_videos: Map of flow_name → video path.
-            srt_path: Caption SRT for the primary language.
-            output_dir: Where to write the final MP4s.
-            build_dir: Where to write Remotion props JSON.
-            dry_run: If True, skip the actual render.
-
-        Returns:
-            Path to the rendered captioned MP4.
-        """
+        """Render the final video(s). Returns the captioned MP4 path."""
         output_dir.mkdir(parents=True, exist_ok=True)
         build_dir.mkdir(parents=True, exist_ok=True)
+        scene_cache = build_dir / "scene_cache"
+        scene_cache.mkdir(parents=True, exist_ok=True)
 
-        # Build props JSON for Remotion
         props = self._build_props(plan, scene_audios, demo_videos, srt_path, output_dir)
         props_path = build_dir / "remotion_props.json"
         props_path.write_text(json.dumps(props, indent=2, default=str))
@@ -68,35 +63,118 @@ class Renderer:
             console.print("[yellow]--dry-run: skipping Remotion render[/yellow]")
             return output_dir / "video_captioned.mp4"
 
-        # Install Remotion deps if needed
-        self._ensure_remotion_deps()
+        self._ensure_remotion_deps(build_dir, output_dir)
 
-        # Render clean (no captions)
+        plan_props = props["plan"]
+        scenes = props["scenes"]
+        width = props["width"]
+        height = props["height"]
+        fps = props["fps"]
+
+        # 1. Render clean scene chunks (cached per scene)
+        console.print("[cyan]Rendering scenes...[/cyan]")
+        clean_chunks: list[Path] = []
+        for scene in scenes:
+            key = self._scene_cache_key(
+                scene, plan_props, width, height, fps, build_dir, output_dir, variant="clean"
+            )
+            chunk = scene_cache / f"scene_{scene['index']:03d}_clean_{key}.mp4"
+            if chunk.exists():
+                console.print(f"  [dim]scene {scene['index']}: cache hit[/dim]")
+            else:
+                console.print(f"  [cyan]scene {scene['index']}: rendering[/cyan]")
+                self._render_scene_chunk(
+                    chunk_path=chunk,
+                    plan_props=plan_props,
+                    scene=scene,
+                    width=width,
+                    height=height,
+                    fps=fps,
+                    composition="VideoClean",
+                    offset_secs=0.0,
+                    srt_path=None,
+                    build_dir=build_dir,
+                    variant="clean",
+                )
+            clean_chunks.append(chunk)
+
         clean_out = output_dir / "video_clean.mp4"
-        console.print("[cyan]Rendering clean video (no captions)...[/cyan]")
-        self._run_remotion(
-            props_path=props_path,
-            output_path=clean_out,
-            composition="VideoClean",
-        )
+        self._concat(clean_chunks, clean_out)
 
-        # Render with captions
+        # 2. Captioned output: burn with ffmpeg when possible, else Remotion
         captioned_out = output_dir / "video_captioned.mp4"
-        console.print("[cyan]Rendering captioned video...[/cyan]")
-        self._run_remotion(
-            props_path=props_path,
-            output_path=captioned_out,
-            composition="VideoCaptioned",
-        )
+        burn_in = bool(getattr(getattr(self.cfg, "captions", None), "burn_in", True))
+        burned = False
+        if srt_path and srt_path.exists() and burn_in:
+            if has_subtitle_filter():
+                demo_ranges = _demo_scene_ranges(plan, scene_audios)
+                burned = burn_captions(
+                    clean_out,
+                    srt_path,
+                    captioned_out,
+                    accent_color=plan.accent_color,
+                    font_size_px=int(
+                        getattr(getattr(self.cfg, "captions", None), "font_size_px", 44)
+                    ),
+                    demo_ranges=demo_ranges,
+                    width=width,
+                    height=height,
+                    crf=self.render_cfg.crf,
+                )
+            else:
+                logger.info("ffmpeg has no subtitles filter; using Remotion captions")
 
-        # Embed SRT as soft subtitle track
+        if not burned:
+            has_captions = bool(srt_path and srt_path.exists() and burn_in)
+            if has_captions:
+                console.print("[cyan]Rendering captioned scenes...[/cyan]")
+                cap_chunks: list[Path] = []
+                offset = 0.0
+                for scene in scenes:
+                    key = self._scene_cache_key(
+                        scene,
+                        plan_props,
+                        width,
+                        height,
+                        fps,
+                        build_dir,
+                        output_dir,
+                        variant="captioned",
+                        offset_secs=offset,
+                    )
+                    chunk = scene_cache / f"scene_{scene['index']:03d}_captioned_{key}.mp4"
+                    if not chunk.exists():
+                        console.print(f"  [cyan]scene {scene['index']}: rendering captions[/cyan]")
+                        self._render_scene_chunk(
+                            chunk_path=chunk,
+                            plan_props=plan_props,
+                            scene=scene,
+                            width=width,
+                            height=height,
+                            fps=fps,
+                            composition="VideoCaptioned",
+                            offset_secs=offset,
+                            srt_path=srt_path,
+                            build_dir=build_dir,
+                            variant="captioned",
+                        )
+                    cap_chunks.append(chunk)
+                    offset += float(scene.get("duration_secs") or 10.0)
+                self._concat(cap_chunks, captioned_out)
+            else:
+                shutil.copy2(clean_out, captioned_out)
+
+        # 3. Soft-subtitle version + contact sheet
         if srt_path and srt_path.exists():
             self._embed_srt(captioned_out, srt_path, output_dir / "video_subtitled.mp4")
 
-        # Generate contact sheet
         self._make_contact_sheet(captioned_out, output_dir / "contact_sheet.jpg")
 
         return captioned_out
+
+    # ------------------------------------------------------------------
+    # Props
+    # ------------------------------------------------------------------
 
     def _build_props(
         self,
@@ -107,7 +185,9 @@ class Renderer:
         output_dir: Path,
     ) -> dict:
         """Build the props object passed to Remotion."""
-        audio_map = {a.scene_index: str(a.audio_path) for a in scene_audios}
+        audio_map = {
+            a.scene_index: f"out/voice/{Path(a.audio_path).name}" for a in scene_audios
+        }
         scenes_data = []
 
         for scene in plan.scenes:
@@ -119,7 +199,7 @@ class Renderer:
             )
             if scene.demo_flow and scene.demo_flow in demo_videos:
                 demo_path = demo_videos[scene.demo_flow]
-                s["demo_video_path"] = str(demo_path)
+                s["demo_video_path"] = f"build/demo/{Path(demo_path).name}"
                 # Use the capture sidecar to make intentional camera moves around
                 # real interactions, without runtime filesystem reads in Remotion.
                 sidecar = demo_path.with_suffix(".json")
@@ -161,8 +241,12 @@ class Renderer:
             "fps": self.render_cfg.fps,
         }
 
-    def _ensure_remotion_deps(self) -> None:
-        """Install node_modules in the remotion directory if not present and prepare public assets."""
+    # ------------------------------------------------------------------
+    # Assets
+    # ------------------------------------------------------------------
+
+    def _ensure_remotion_deps(self, build_dir: Path, output_dir: Path) -> None:
+        """Install node_modules if needed and copy runtime assets to public."""
         nm = self.remotion_dir / "node_modules"
         if not nm.exists():
             console.print("[cyan]Installing Remotion dependencies...[/cyan]")
@@ -176,21 +260,20 @@ class Renderer:
         public_dir = self.remotion_dir / "public"
         public_dir.mkdir(parents=True, exist_ok=True)
 
-        import shutil
-        slides_dir = (self.remotion_dir.parent / "build" / "slides").resolve()
+        slides_dir = (build_dir / "slides").resolve()
         if slides_dir.exists():
             (public_dir / "build" / "slides").mkdir(parents=True, exist_ok=True)
             for p in slides_dir.glob("*.png"):
                 shutil.copy2(p, public_dir / p.name)
                 shutil.copy2(p, public_dir / "build" / "slides" / p.name)
 
-        voice_dir = (self.remotion_dir.parent / "out" / "voice").resolve()
+        voice_dir = (output_dir / "voice").resolve()
         if voice_dir.exists():
             (public_dir / "out" / "voice").mkdir(parents=True, exist_ok=True)
             for p in voice_dir.glob("*.mp3"):
                 shutil.copy2(p, public_dir / "out" / "voice" / p.name)
 
-        demo_dir = (self.remotion_dir.parent / "build" / "demo").resolve()
+        demo_dir = (build_dir / "demo").resolve()
         if demo_dir.exists():
             (public_dir / "build" / "demo").mkdir(parents=True, exist_ok=True)
             for p in demo_dir.glob("*.webm"):
@@ -200,6 +283,101 @@ class Renderer:
         if logo and Path(logo).exists():
             shutil.copy2(logo, public_dir / f"logo{Path(logo).suffix.lower()}")
 
+    # ------------------------------------------------------------------
+    # Scene-level cache and rendering
+    # ------------------------------------------------------------------
+
+    def _scene_cache_key(
+        self,
+        scene: dict,
+        plan_props: dict,
+        width: int,
+        height: int,
+        fps: int,
+        build_dir: Path,
+        output_dir: Path,
+        variant: str,
+        offset_secs: float | None = None,
+    ) -> str:
+        plan_for_key = {k: v for k, v in plan_props.items() if k != "srt_content"}
+        payload: dict = {
+            "v": _CACHE_VERSION,
+            "variant": variant,
+            "scene": scene,
+            "plan": plan_for_key,
+            "width": width,
+            "height": height,
+            "fps": fps,
+            "low_res": bool(self.render_cfg.low_res_preview),
+        }
+        if variant == "captioned":
+            payload["srt_content"] = plan_props.get("srt_content", "")
+            payload["offset_secs"] = round(float(offset_secs or 0.0), 3)
+
+        # Referenced slide files
+        assets_info = []
+        for asset in scene.get("assets") or []:
+            p = build_dir / "slides" / Path(asset).name
+            if p.exists():
+                st = p.stat()
+                assets_info.append([asset, st.st_size, int(st.st_mtime)])
+        payload["assets"] = assets_info
+
+        # Audio and demo file identity
+        audio_name = Path(str(scene.get("audio_path") or "")).name
+        if audio_name:
+            p = output_dir / "voice" / audio_name
+            if p.exists():
+                st = p.stat()
+                payload["audio"] = [audio_name, st.st_size, int(st.st_mtime)]
+        demo_name = Path(str(scene.get("demo_video_path") or "")).name
+        if demo_name:
+            p = build_dir / "demo" / demo_name
+            if p.exists():
+                st = p.stat()
+                payload["demo"] = [demo_name, st.st_size, int(st.st_mtime)]
+
+        encoded = json.dumps(payload, sort_keys=True, default=str)
+        return hashlib.sha256(encoded.encode()).hexdigest()[:16]
+
+    def _render_scene_chunk(
+        self,
+        *,
+        chunk_path: Path,
+        plan_props: dict,
+        scene: dict,
+        width: int,
+        height: int,
+        fps: int,
+        composition: str,
+        offset_secs: float,
+        srt_path: Path | None,
+        build_dir: Path,
+        variant: str,
+    ) -> None:
+        scene_props = {
+            "plan": plan_props,
+            "scenes": [scene],
+            "srt_path": str(srt_path) if srt_path else "",
+            "width": width,
+            "height": height,
+            "fps": fps,
+            "timeline_offset_secs": offset_secs if variant == "captioned" else 0.0,
+        }
+        props_path = build_dir / "scene_cache" / f"props_{variant}_{scene['index']:03d}.json"
+        props_path.write_text(json.dumps(scene_props, indent=2, default=str))
+
+        self._run_remotion(
+            props_path=props_path,
+            output_path=chunk_path,
+            composition=composition,
+        )
+
+        # Drop stale chunks for this scene and variant
+        for old in chunk_path.parent.glob(f"scene_{scene['index']:03d}_{variant}_*.mp4"):
+            if old != chunk_path:
+                old.unlink(missing_ok=True)
+
     def _run_remotion(
         self,
         props_path: Path,
@@ -208,22 +386,23 @@ class Renderer:
     ) -> None:
         """Call `npx remotion render` for one composition."""
         cmd = [
-            "npx", "remotion", "render",
+            "npx",
+            "remotion",
+            "render",
             composition,
             str(output_path.resolve()),
-            "--props", str(props_path.resolve()),
-            "--concurrency", str(self.render_cfg.concurrency),
-            "--gl=angle",
+            "--props",
+            str(props_path.resolve()),
+            "--concurrency",
+            str(self.render_cfg.concurrency),
         ]
+        if self.render_cfg.gl:
+            cmd.append(f"--gl={self.render_cfg.gl}")
         if self.render_cfg.low_res_preview:
             cmd += ["--scale", "0.5"]
 
         logger.debug("Running: %s", " ".join(cmd))
-        result = subprocess.run(
-            cmd,
-            cwd=self.remotion_dir,
-            capture_output=False,  # stream output to terminal
-        )
+        result = subprocess.run(cmd, cwd=self.remotion_dir)
         if result.returncode != 0:
             raise RuntimeError(
                 f"Remotion render failed for composition '{composition}'. "
@@ -231,15 +410,67 @@ class Renderer:
             )
         logger.info("Rendered: %s", output_path)
 
+    def _concat(self, chunks: list[Path], output_path: Path) -> None:
+        """Join scene chunks into one video, stream-copying when possible."""
+        if not chunks:
+            raise RuntimeError("No scene chunks to concatenate")
+        list_path = output_path.with_suffix(".concat.txt")
+        list_path.write_text(
+            "\n".join(f"file '{p.resolve()}'" for p in chunks) + "\n",
+            encoding="utf-8",
+        )
+        base = ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(list_path)]
+        result = subprocess.run(
+            [*base, "-c", "copy", str(output_path)],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0 or not output_path.exists():
+            logger.warning(
+                "Stream-copy concat failed (%s); re-encoding.", result.stderr[-200:]
+            )
+            result = subprocess.run(
+                [
+                    *base,
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "medium",
+                    "-crf",
+                    str(self.render_cfg.crf),
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "192k",
+                    str(output_path),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            if result.returncode != 0:
+                raise RuntimeError(f"ffmpeg concat failed: {result.stderr[-300:]}")
+        list_path.unlink(missing_ok=True)
+        logger.info("Concatenated %d chunks -> %s", len(chunks), output_path)
+
+    # ------------------------------------------------------------------
+    # Post-processing
+    # ------------------------------------------------------------------
+
     def _embed_srt(self, video_path: Path, srt_path: Path, output_path: Path) -> None:
         """Embed SRT as a soft subtitle track using ffmpeg."""
         cmd = [
-            "ffmpeg", "-y",
-            "-i", str(video_path),
-            "-i", str(srt_path),
-            "-c", "copy",
-            "-c:s", "mov_text",
-            "-metadata:s:s:0", "language=eng",
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(video_path),
+            "-i",
+            str(srt_path),
+            "-c",
+            "copy",
+            "-c:s",
+            "mov_text",
+            "-metadata:s:s:0",
+            "language=eng",
             str(output_path),
         ]
         result = subprocess.run(cmd, capture_output=True, text=True)
@@ -256,12 +487,14 @@ class Renderer:
             interval = duration / n_frames
 
             cmd = [
-                "ffmpeg", "-y",
-                "-i", str(video_path),
-                "-vf", (
-                    f"select='not(mod(t,{interval:.1f}))',scale=320:-1,tile={n_frames}x1"
-                ),
-                "-frames:v", "1",
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(video_path),
+                "-vf",
+                f"select='not(mod(t,{interval:.1f}))',scale=320:-1,tile={n_frames}x1",
+                "-frames:v",
+                "1",
                 str(output_path),
             ]
             subprocess.run(cmd, capture_output=True, check=True)
@@ -270,11 +503,34 @@ class Renderer:
             logger.warning("Contact sheet generation failed: %s", e)
 
 
+def _demo_scene_ranges(plan: VideoPlan, scene_audios: list[SceneAudio]) -> list[tuple[float, float]]:
+    """Time ranges (seconds) of live_demo scenes, for caption lift."""
+    ranges: list[tuple[float, float]] = []
+    offset = 0.0
+    for scene in plan.scenes:
+        duration = next(
+            (a.duration_secs for a in scene_audios if a.scene_index == scene.index), 10.0
+        )
+        if scene.type == "live_demo":
+            ranges.append((offset, offset + duration))
+        offset += duration
+    return ranges
+
+
 def _get_video_duration(path: Path) -> float:
     result = subprocess.run(
-        ["ffprobe", "-v", "quiet", "-show_entries", "format=duration",
-         "-print_format", "json", str(path)],
-        capture_output=True, text=True,
+        [
+            "ffprobe",
+            "-v",
+            "quiet",
+            "-show_entries",
+            "format=duration",
+            "-print_format",
+            "json",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
     )
     try:
         return float(json.loads(result.stdout)["format"]["duration"])

@@ -105,6 +105,7 @@ const VideoComposition: React.FC<VideoProps & { withCaptions: boolean }> = ({
   srt_path,
   fps,
   withCaptions,
+  timeline_offset_secs,
 }) => {
   const theme = buildTheme(
     plan.accent_color,
@@ -116,6 +117,7 @@ const VideoComposition: React.FC<VideoProps & { withCaptions: boolean }> = ({
   // Load SRT content from props (passed as string in the JSON)
   const srtContent = (plan as any).srt_content || "";
 
+  const captionBase = Math.round((timeline_offset_secs || 0) * fps);
   let offset = 0;
   return (
     <AbsoluteFill style={{ background: theme.bg, fontFamily: theme.fontBody }}>
@@ -131,7 +133,7 @@ const VideoComposition: React.FC<VideoProps & { withCaptions: boolean }> = ({
               scene={scene}
               theme={theme}
               durationFrames={durationFrames}
-              timelineOffsetFrames={from}
+              timelineOffsetFrames={from + captionBase}
               srtContent={srtContent}
               withCaptions={withCaptions}
               logoPath={plan.logo_path || ""}
@@ -193,13 +195,12 @@ function totalFrames(scenes: SceneData[], fps: number): number {
 }
 
 export const RemotionRoot: React.FC = () => {
-  const fps = 30;
-  const width = 1920;
-  const height = 1080;
-
   // getInputProps() returns the --props JSON when rendering from CLI;
   // it returns {} in Studio (where we fall back to DEFAULT_PROPS).
   const inputProps = getInputProps() as Partial<VideoProps>;
+  const fps = inputProps.fps ?? 30;
+  const width = inputProps.width ?? 1920;
+  const height = inputProps.height ?? 1080;
   const scenes = (inputProps.scenes && inputProps.scenes.length > 0)
     ? inputProps.scenes
     : DEFAULT_PROPS.scenes;

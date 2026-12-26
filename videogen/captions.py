@@ -312,29 +312,24 @@ class CaptionGenerator:
         return issues
 
     def _translate(self, captions: list[Caption], lang: str) -> list[Caption]:
-        """Translate captions to another language using Claude."""
-        from anthropic import Anthropic
+        """Translate captions to another language using the configured LLM."""
+        from videogen.llm import LLMClient
 
-        client = Anthropic(api_key=self.cfg.anthropic_api_key or "")
+        client = LLMClient(self.cfg)
         texts = [c.text for c in captions]
         joined = "\n---\n".join(texts)
 
-        response = client.messages.create(
-            model="claude-haiku-4-5",
+        raw = client.complete(
+            system=(
+                "You translate video captions. Keep brand names, product names, and "
+                "technical terms untranslated. Preserve the separator '---' between captions. "
+                "Return ONLY the translated captions separated by ---."
+            ),
+            user=f"Translate these video captions to {lang}.\n\n" + joined,
             max_tokens=4096,
-            messages=[{
-                "role": "user",
-                "content": (
-                    f"Translate these video captions to {lang}. "
-                    "Keep brand names, product names, and technical terms untranslated. "
-                    "Preserve the separator '---' between captions. "
-                    "Return ONLY the translated captions separated by ---.\n\n"
-                    + joined
-                ),
-            }],
         )
 
-        translated_texts = response.content[0].text.split("\n---\n")
+        translated_texts = raw.strip().split("\n---\n")
         result: list[Caption] = []
         for i, cap in enumerate(captions):
             text = translated_texts[i] if i < len(translated_texts) else cap.text

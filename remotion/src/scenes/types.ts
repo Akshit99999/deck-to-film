@@ -58,4 +58,5 @@ export interface VideoProps {
   width: number;
   height: number;
   fps: number;
+  timeline_offset_secs?: number;
 }

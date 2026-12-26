@@ -54,6 +54,10 @@ def run_qa(
     target_duration_secs: int,
     srt_path: Path | None = None,
     script_text: str = "",
+    scene_durations: list[tuple[int, float]] | None = None,
+    min_scene_secs: float = 8.0,
+    max_scene_secs: float = 45.0,
+    duration_tolerance_secs: float = 30.0,
 ) -> QAResult:
     """Run all QA checks on the rendered video.
 
@@ -62,6 +66,10 @@ def run_qa(
         target_duration_secs: Expected video length.
         srt_path: Optional path to the caption SRT for caption QA.
         script_text: The full narration script for WER check.
+        scene_durations: Optional list of (scene_index, seconds) from voice audio.
+        min_scene_secs: Shortest allowed scene duration.
+        max_scene_secs: Longest allowed scene duration.
+        duration_tolerance_secs: Allowed gap from target duration.
 
     Returns:
         QAResult with all check outcomes.
@@ -74,12 +82,33 @@ def run_qa(
 
     # 2. Duration
     duration = _get_duration(video_path)
-    ok = abs(duration - target_duration_secs) <= 30
+    delta = abs(duration - target_duration_secs)
+    ok = delta <= duration_tolerance_secs
     checks.append((
-        "Duration ±30s",
+        f"Duration ±{duration_tolerance_secs:g}s",
         ok,
-        f"{duration:.1f}s actual vs {target_duration_secs}s target (Δ{abs(duration - target_duration_secs):.1f}s)",
+        f"{duration:.1f}s actual vs {target_duration_secs}s target (Δ{delta:.1f}s)",
     ))
+
+    # 2b. Scene durations within pacing bounds
+    if scene_durations:
+        out_of_bounds = [
+            f"scene {idx} ({secs:.1f}s)"
+            for idx, secs in scene_durations
+            if secs < min_scene_secs or secs > max_scene_secs
+        ]
+        if out_of_bounds:
+            checks.append((
+                "Scene durations in bounds",
+                False,
+                f"{', '.join(out_of_bounds[:3])} outside {min_scene_secs:g}-{max_scene_secs:g}s",
+            ))
+        else:
+            checks.append((
+                "Scene durations in bounds",
+                True,
+                f"{len(scene_durations)} scenes within {min_scene_secs:g}-{max_scene_secs:g}s",
+            ))
 
     # 3. Audio present
     ok, detail = _check_has_audio(video_path)
