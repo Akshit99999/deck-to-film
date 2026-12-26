@@ -17,7 +17,6 @@ input:
   demo_credentials:                     # Optional: credentials to log in during demo
     # username: demo@example.com
     # password: demo1234
-  background_music: ./assets/music.mp3  # Optional: background music (ducked under voice)
 
 voice:
   provider: auto        # auto | elevenlabs | edge_tts
@@ -52,6 +51,6 @@ demo:
   mask_sensitive: true   # Blur emails, tokens, keys in demo footage
 
 llm:
-  model: claude-opus-4-5
+  model: gemini-2.5-flash
   max_tokens: 8192
   temperature: 0.3

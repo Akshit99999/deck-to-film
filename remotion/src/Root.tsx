@@ -36,7 +36,8 @@ const SceneDispatch: React.FC<{
   timelineOffsetFrames: number;
   srtContent?: string;
   withCaptions: boolean;
-}> = ({ scene, theme, durationFrames, timelineOffsetFrames, srtContent, withCaptions }) => {
+  logoPath?: string;
+}> = ({ scene, theme, durationFrames, timelineOffsetFrames, srtContent, withCaptions, logoPath }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const isDemoScene = scene.type === "live_demo";
@@ -75,6 +76,7 @@ const SceneDispatch: React.FC<{
         scene={scene}
         theme={theme}
         durationFrames={durationFrames}
+        logoPath={logoPath}
       />
       {withCaptions && srtContent && (
         <CaptionOverlay
@@ -132,6 +134,7 @@ const VideoComposition: React.FC<VideoProps & { withCaptions: boolean }> = ({
               timelineOffsetFrames={from}
               srtContent={srtContent}
               withCaptions={withCaptions}
+              logoPath={plan.logo_path || ""}
             />
           </Sequence>
         );

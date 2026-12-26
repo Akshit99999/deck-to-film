@@ -137,6 +137,12 @@ class Renderer:
             except OSError:
                 logger.warning("Could not read caption file: %s", srt_path)
 
+        logo_path = ""
+        if self.cfg.input and self.cfg.input.logo:
+            logo_src = Path(self.cfg.input.logo)
+            if logo_src.exists():
+                logo_path = f"logo{logo_src.suffix.lower()}"
+
         return {
             "plan": {
                 "title": plan.title,
@@ -146,6 +152,7 @@ class Renderer:
                 "font_body": plan.font_body,
                 "has_responsive_mobile": plan.has_responsive_mobile,
                 "srt_content": srt_content,
+                "logo_path": logo_path,
             },
             "scenes": scenes_data,
             "srt_path": str(srt_path) if srt_path else "",
@@ -188,6 +195,10 @@ class Renderer:
             (public_dir / "build" / "demo").mkdir(parents=True, exist_ok=True)
             for p in demo_dir.glob("*.webm"):
                 shutil.copy2(p, public_dir / "build" / "demo" / p.name)
+
+        logo = self.cfg.input.logo if self.cfg.input else None
+        if logo and Path(logo).exists():
+            shutil.copy2(logo, public_dir / f"logo{Path(logo).suffix.lower()}")
 
     def _run_remotion(
         self,

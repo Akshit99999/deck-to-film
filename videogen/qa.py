@@ -210,12 +210,10 @@ def _check_captions(
 
         all_words.extend(re.findall(r"\w+", caption_text.lower()))
 
-    # WER check
+    # WER check (word-level edit distance against the script)
     if script_text:
         script_words = re.findall(r"\w+", script_text.lower())
-        from difflib import SequenceMatcher
-        ratio = SequenceMatcher(None, all_words, script_words).ratio()
-        wer = 1 - ratio
+        wer = _word_error_rate(script_words, all_words)
         if wer > 0.03:
             issues.append(f"WER {wer:.1%} > 3%")
 
@@ -258,7 +256,22 @@ def _check_no_blank_frames(video_path: Path, samples: int = 10) -> tuple[bool, s
             return False, "; ".join(issues[:3])
         return True, f"Sampled {samples} frames OK"
     except Exception as e:
-        return True, f"Frame check skipped: {e}"
+        return False, f"Frame check failed: {e}"
+
+
+def _word_error_rate(reference: list[str], hypothesis: list[str]) -> float:
+    """Word error rate: edit distance divided by the number of reference words."""
+    if not reference:
+        return 0.0 if not hypothesis else 1.0
+    # Levenshtein distance over word tokens
+    prev = list(range(len(hypothesis) + 1))
+    for i, ref_word in enumerate(reference, start=1):
+        curr = [i]
+        for j, hyp_word in enumerate(hypothesis, start=1):
+            cost = 0 if ref_word == hyp_word else 1
+            curr.append(min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost))
+        prev = curr
+    return prev[-1] / len(reference)
 
 
 def _parse_srt_time(s: str) -> float:

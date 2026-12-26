@@ -53,9 +53,31 @@ def app(ctx: click.Context, config_path: Path, dry_run: bool) -> None:
     """Turn a PowerPoint deck + website repo into a narrated explainer video."""
     _banner()
     ctx.ensure_object(dict)
-    cfg = load_config(config_path if config_path.exists() else None)
+    resolved = config_path if config_path.exists() else None
+    if ctx.invoked_subcommand == "doctor":
+        # Doctor must still run when the config file is broken.
+        try:
+            cfg = load_config(resolved)
+        except Exception as exc:  # noqa: BLE001 - report any config error
+            ctx.obj["config_error"] = str(exc)
+            from videogen.config import Settings
+
+            cfg = Settings()
+    else:
+        cfg = load_config(resolved)
     ctx.obj["cfg"] = cfg
     ctx.obj["dry_run"] = dry_run
+
+
+@app.command()
+@click.pass_context
+def doctor(ctx: click.Context) -> None:
+    """Check that required tools, API keys, and project assets are ready."""
+    from videogen.doctor import run_doctor
+
+    ok = run_doctor(ctx.obj["cfg"], config_error=ctx.obj.get("config_error"))
+    if not ok:
+        raise SystemExit(1)
 
 
 @app.command()

@@ -21,6 +21,7 @@ export const TitleScene: React.FC<SceneProps> = ({
   scene,
   theme,
   durationFrames,
+  logoPath,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -60,6 +61,19 @@ export const TitleScene: React.FC<SceneProps> = ({
           alignItems: "center",
         }}
       >
+        {/* Brand logo */}
+        {logoPath ? (
+          <Img
+            src={resolveAsset(logoPath)}
+            style={{
+              height: 64,
+              objectFit: "contain",
+              marginBottom: hasSlide ? 16 : 28,
+              opacity: titleProgress,
+            }}
+          />
+        ) : null}
+
         {/* Accent pill */}
         <div
           style={{

@@ -1,4 +1,4 @@
-"""Story planner — uses Claude to generate the scene plan and demo script.
+"""Story planner — uses an LLM to generate the scene plan and demo script.
 
 Produces build/plan.json, which is the single source of truth for all
 downstream stages. The plan can be hand-edited and re-rendered without
@@ -16,7 +16,7 @@ from typing import Any, Literal
 
 from google import genai
 from google.genai import types as genai_types
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from rich.console import Console
 from rich.progress import Progress, SpinnerColumn, TextColumn
 from tenacity import retry, stop_after_attempt, wait_exponential
@@ -57,6 +57,12 @@ class DemoStep(BaseModel):
             return ""
         return str(v)
 
+    @model_validator(mode="after")
+    def target_required_for_action(self) -> "DemoStep":
+        if self.action in {"click", "type", "hover", "press"} and not (self.target or "").strip():
+            raise ValueError(f"target is required for action '{self.action}'")
+        return self
+
 
 class DemoFlow(BaseModel):
     """A 30-60s user flow in the live demo."""
@@ -83,8 +89,8 @@ class Scene(BaseModel):
     demo_flow: str | None = None  # name of DemoFlow to play (live_demo scenes only)
     stat_value: str | None = None  # for stat scenes
     stat_label: str | None = None
-    speaker_name: str | None = Field(default=None, description="Speaker name (e.g. Prachi, Akshit, Archit)")
-    voice_id: str | None = Field(default=None, description="Voice ID: Rachel (Female), Josh (Male 1), Adam (Male 2)")
+    speaker_name: str | None = Field(default=None, description="Optional speaker label for multi-voice scenes")
+    voice_id: str | None = Field(default=None, description="Optional voice name; must be an available voice")
 
     @field_validator("bullets", mode="before")
     @classmethod
@@ -142,11 +148,8 @@ STRICT RULES:
 8. Treat the repository routes as the source of truth for the product tour. Cover the dashboard plus every distinct, user-facing product area that is relevant to the story; do not reduce a multi-page application to one or two generic demos.
 9. Every non-demo scene must have a visual job: use supplied deck assets for claims, architecture for systems, and focused editorial cards only for concise comparisons. Avoid repeating the same four bullets over a long narration.
 10. Live-demo scenes need a real flow that lasts approximately as long as their narration. Include short holds after each page change so viewers can read the actual interface, and combine related routes into an overview tour when that improves coverage.
-11. Multi-Voice Casting: Divide narration across 3 distinct team voices (1 female, 2 male):
-    - Rachel (Female): Team Lead / Vision, Problem Context, and Impact.
-    - Josh (Male 1): AI / Computer Vision / Technical Stack.
-    - Adam (Male 2): GIS Map / Prototype Operations & User Interaction.
-    Alternate between them naturally across scenes so the video feels like an engaging collaborative presentation.
+11. Voice casting: use only the voice names given in the configuration. If the user asks for multiple speakers, assign one consistent voice to each speaker. If no multi-voice casting is requested, set voice_id to null for every scene so the default voice is used.
+12. Keep all content specific to the supplied deck and repository. Do not use names, roles, or product areas from outside those sources.
 """
 
 _USER_TEMPLATE = """
@@ -195,8 +198,8 @@ Return a JSON object matching this schema:
       "demo_flow": "flow name or null",
       "stat_value": "42%" or null,
       "stat_label": "Conversion Rate" or null,
-      "speaker_name": "Prachi | Akshit | Archit",
-      "voice_id": "Rachel | Josh | Adam"
+      "speaker_name": "string or null",
+      "voice_id": "configured voice name or null"
     }}
   ],
   "demo_flows": [
@@ -221,7 +224,7 @@ Return a JSON object matching this schema:
 Narrative structure (in order):
 1. Title scene (~15s)
 2. Hook / Problem (~30s)
-3. Solution intro + a live command-console overview (~60s)
+3. Solution intro + a live product overview (~60s)
 4. Key features - 2-3 visual scenes (~120s total)
 5. LIVE DEMO scene(s) — cover each main product surface, ~120-180s total
 6. How it works — architecture overview, visual only, no code (~45s)
@@ -250,14 +253,30 @@ Return ONLY the corrected JSON.
 
 
 class Planner:
-    """Generates the video plan using Claude."""
+    """Generates the video plan using the configured LLM."""
 
     def __init__(self, cfg: Settings) -> None:
         self.cfg = cfg
         self.llm = LLMConfig() if cfg.llm is None else cfg.llm
         import os
-        gemini_key = os.environ.get("GEMINI_API_KEY", "")
+        gemini_key = cfg.gemini_api_key or os.environ.get("GEMINI_API_KEY", "")
         self._client = genai.Client(api_key=gemini_key)
+
+    def cache_key(self, deck: ParsedDeck, analysis: RepoAnalysis) -> str:
+        """Cache key for a plan: input text, repo analysis, and user directives."""
+        inp = self.cfg.input
+
+        def _str(value: object) -> str:
+            return value if isinstance(value, str) else ""
+
+        user_directives = (
+            f"prompt:{_str(getattr(inp, 'prompt', None))}|"
+            f"style:{_str(getattr(inp, 'video_type', None))}|"
+            f"tone:{_str(getattr(inp, 'tone', None))}"
+            if inp
+            else ""
+        )
+        return _hash_inputs(deck.full_text, json.dumps(analysis.to_dict()), user_directives)
 
     def plan(
         self,
@@ -280,12 +299,7 @@ class Planner:
         output_dir.mkdir(parents=True, exist_ok=True)
         plan_path = output_dir / "plan.json"
 
-        user_directives = (
-            f"prompt:{self.cfg.input.prompt}|style:{self.cfg.input.video_type}|tone:{self.cfg.input.tone}"
-            if self.cfg.input
-            else ""
-        )
-        cache_key = _hash_inputs(deck.full_text, json.dumps(analysis.to_dict()), user_directives)
+        cache_key = self.cache_key(deck, analysis)
         cache_meta_path = output_dir / "plan_meta.json"
 
         if plan_path.exists() and cache_meta_path.exists():
@@ -299,14 +313,17 @@ class Planner:
         demo_creds = (
             list(self.cfg.input.demo_credentials.keys()) if self.cfg.input else []
         )
+        prompt_value = self.cfg.input.prompt if self.cfg.input else None
+        video_type_value = self.cfg.input.video_type if self.cfg.input else None
+        tone_value = self.cfg.input.tone if self.cfg.input else None
         custom_prompt = (
-            self.cfg.input.prompt if self.cfg.input and self.cfg.input.prompt else "None specified. Follow default narrative."
+            prompt_value if isinstance(prompt_value, str) and prompt_value else "None specified. Follow default narrative."
         )
         video_type = (
-            self.cfg.input.video_type if self.cfg.input and self.cfg.input.video_type else "explainer"
+            video_type_value if isinstance(video_type_value, str) and video_type_value else "explainer"
         )
         tone = (
-            self.cfg.input.tone if self.cfg.input and self.cfg.input.tone else "engaging"
+            tone_value if isinstance(tone_value, str) and tone_value else "engaging"
         )
 
         user_prompt = _USER_TEMPLATE.format(
@@ -324,7 +341,7 @@ class Planner:
 
         # Cost estimate
         input_tokens = _estimate_tokens(user_prompt)
-        estimated_cost = (input_tokens / 1_000_000) * 15.0  # Claude Opus pricing ~$15/M input
+        estimated_cost = (input_tokens / 1_000_000) * 0.30  # Gemini 2.5 Flash input ~$0.30/M tokens
         console.print(
             f"[cyan]Plan generation estimate:[/cyan] ~{input_tokens:,} tokens, "
             f"~${estimated_cost:.3f} (two passes)"
@@ -336,7 +353,7 @@ class Planner:
 
         # First pass
         console.print("[cyan]Generating scene plan (pass 1/2)...[/cyan]")
-        raw_json = self._call_claude(
+        raw_json = self._call_llm(
             system=_SYSTEM,
             user=user_prompt,
             max_tokens=self.llm.max_tokens,
@@ -350,7 +367,7 @@ class Planner:
                 f"ORIGINAL SOURCES:\n{deck.full_text[:6000]}\n\n"
                 f"PLAN:\n{json.dumps(plan.model_dump(), indent=2)}"
             )
-            raw_json2 = self._call_claude(
+            raw_json2 = self._call_llm(
                 system=_CRITIC_SYSTEM,
                 user=critic_prompt,
                 max_tokens=self.llm.max_tokens,
@@ -370,9 +387,9 @@ class Planner:
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, min=2, max=15),
     )
-    def _call_claude(self, system: str, user: str, max_tokens: int) -> str:
+    def _call_llm(self, system: str, user: str, max_tokens: int) -> str:
         """Call Gemini API (native SDK) with automatic model fallback and retry."""
-        candidates = [self.llm.model, "gemini-3.5-flash", "gemini-2.5-flash"]
+        candidates = [self.llm.model, "gemini-2.5-flash"]
         # deduplicate while preserving order
         unique_models = list(dict.fromkeys(candidates))
 

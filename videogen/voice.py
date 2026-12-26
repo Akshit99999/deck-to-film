@@ -70,14 +70,16 @@ class VoiceGenerator:
 
     def _generate_scene(self, scene: Scene) -> SceneAudio:
         """Generate audio for one scene, with caching."""
-        # Multi-voice: use scene.voice_id if given, or alternate across 3 voices (1 female, 2 male)
-        if scene.voice_id:
-            voice_id = scene.voice_id
-        else:
-            voice_rotation = ["Rachel", "Josh", "Adam"]
-            voice_id = voice_rotation[(scene.index - 1) % len(voice_rotation)]
+        # Use the scene voice if the plan casts one; otherwise use the configured voice.
+        voice_id = scene.voice_id or self.voice_cfg.voice_id
 
-        cache_key = _audio_cache_key(scene.narration, voice_id, self.voice_cfg.model)
+        cache_key = _audio_cache_key(
+            scene.narration,
+            voice_id,
+            self.voice_cfg.model,
+            self.voice_cfg.provider,
+            self.voice_cfg.speed,
+        )
         out_path = self.output_dir / f"scene_{scene.index:03d}_{cache_key}.mp3"
 
         if out_path.exists():
@@ -98,7 +100,9 @@ class VoiceGenerator:
             raw_path = asyncio.run(self._generate_edge_tts(scene.narration, voice_id=voice_id))
 
         # Loudness normalize via ffmpeg (no pydub dependency)
-        _normalize_loudness_ffmpeg(raw_path, out_path, target_lufs=-16.0)
+        _normalize_loudness_ffmpeg(
+            raw_path, out_path, target_lufs=self.cfg.render.audio_target_lufs
+        )
         raw_path.unlink(missing_ok=True)
 
         duration = _measure_duration(out_path)
@@ -143,8 +147,14 @@ class VoiceGenerator:
 # ---------------------------------------------------------------------------
 
 
-def _audio_cache_key(text: str, voice_id: str, model: str) -> str:
-    data = f"{text}|{voice_id}|{model}"
+def _audio_cache_key(
+    text: str,
+    voice_id: str,
+    model: str,
+    provider: str = "auto",
+    speed: float = 1.0,
+) -> str:
+    data = f"{text}|{voice_id}|{model}|{provider}|{speed}"
     return hashlib.sha256(data.encode()).hexdigest()[:12]
 
 

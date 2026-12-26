@@ -40,6 +40,7 @@ export interface PlanData {
   font_heading: string;
   font_body: string;
   has_responsive_mobile: boolean;
+  logo_path?: string;
 }
 
 export interface SceneProps {
@@ -47,6 +48,7 @@ export interface SceneProps {
   theme: Theme;
   durationFrames: number;
   srtContent?: string;
+  logoPath?: string;
 }
 
 export interface VideoProps {

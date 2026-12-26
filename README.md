@@ -50,9 +50,12 @@ cd remotion && npm install && cd ..
 ### Set API keys
 
 ```bash
-export ANTHROPIC_API_KEY=sk-ant-...        # Required
+export GEMINI_API_KEY=...                  # Required — scene planning
+export ANTHROPIC_API_KEY=sk-ant-...        # Optional — caption translation
 export ELEVENLABS_API_KEY=...              # Optional — falls back to Edge TTS (free)
 ```
+
+Run `videogen doctor` to check tools, keys, and assets before a build.
 
 ### Configure
 
@@ -203,6 +206,7 @@ docker build -t videogen:latest .
 
 # Run full pipeline
 docker run --rm \
+  -e GEMINI_API_KEY=$GEMINI_API_KEY \
   -e ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY \
   -e ELEVENLABS_API_KEY=$ELEVENLABS_API_KEY \
   -v $(pwd)/workspace:/workspace \
@@ -245,7 +249,8 @@ Edit `build/plan.json` directly and run `videogen render` — no API call needed
 videogen/          Python orchestrator
 ├── ingest/        PPTX parse + repo clone/analyze
 ├── demo/          Site runner + Playwright capture
-├── planner.py     Claude → scene plan + demo script
+├── planner.py     LLM (Gemini) → scene plan + demo script
+├── doctor.py      Setup checks for tools, keys, and assets
 ├── voice.py       ElevenLabs / Edge TTS
 ├── captions.py    Whisper + force-align → SRT/VTT
 ├── renderer.py    Remotion orchestration
@@ -265,7 +270,7 @@ remotion/          Remotion + Three.js video renderer
 
 1. **Remotion render requires a display** — in headless CI, set `DISPLAY=:0` or use `xvfb-run`. The Docker image handles this automatically.
 2. **Mobile responsive demo** — the phone-frame scene is built but `has_responsive_mobile` must be true in the plan; currently the planner only sets it when it detects responsive CSS in the repo.
-3. **Music ducking** — background music is mixed in but sidechained ducking during speech is approximate (−10 dB under voice). A proper sidechain compressor would improve this.
+3. **Music ducking** — background music is not implemented yet. It is planned for a later phase.
 4. **Long repos** — repos with >80 relevant source files are truncated for the LLM context window. This is intentional; the planner reads enough to understand structure and flows.
 
 ---

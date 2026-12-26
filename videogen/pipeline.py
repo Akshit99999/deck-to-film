@@ -2,7 +2,7 @@
 
 Stages:
   1. Ingest (PPTX parse + repo clone/analyze)
-  2. Plan (Claude → scene plan + demo script)
+  2. Plan (LLM → scene plan + demo script)
   3. Demo capture (Playwright)
   4. Voice-over generation
   5. Caption generation
@@ -185,10 +185,23 @@ class Pipeline:
             console.print("[yellow]No audio — skipping captions.[/yellow]")
             return {}
 
-        # Mix all scene narrations into a single audio file for Whisper
+        # Mix all scene narrations into a single audio file for Whisper.
+        # Reuse the mix only when the exact set of scene audio files is unchanged.
         mixed_path = self.build_dir / "mixed_narration.mp3"
-        if not mixed_path.exists() or self.dry_run:
+        mixed_key_path = self.build_dir / "mixed_narration.key"
+        import hashlib
+
+        mix_key = hashlib.sha256(
+            "|".join(a.audio_path.name for a in scene_audios).encode()
+        ).hexdigest()
+        stale = (
+            not mixed_path.exists()
+            or not mixed_key_path.exists()
+            or mixed_key_path.read_text().strip() != mix_key
+        )
+        if stale and not self.dry_run:
             _mix_audio_files([a.audio_path for a in scene_audios], mixed_path)
+            mixed_key_path.write_text(mix_key)
 
         full_script = "\n ".join(a.text for a in scene_audios)
         total_duration = sum(a.duration_secs for a in scene_audios)

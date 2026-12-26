@@ -34,7 +34,6 @@ class InputConfig(BaseModel):
     video_type: str = Field(default="explainer", description="Video style: explainer, investor_pitch, hackathon_demo, marketing_trailer, technical_walkthrough")
     tone: str = Field(default="engaging", description="Narration tone: professional, exciting, casual, cinematic, authoritative")
     demo_credentials: dict[str, str] = Field(default_factory=dict, description="Login/seed credentials for demo")
-    background_music: Path | None = None
 
     @field_validator("pptx")
     @classmethod
@@ -103,7 +102,7 @@ class DemoConfig(BaseModel):
 
 
 class LLMConfig(BaseModel):
-    model: str = "claude-opus-4-5"
+    model: str = "gemini-2.5-flash"
     max_tokens: int = 8192
     temperature: float = 0.3
 
@@ -114,12 +113,6 @@ class LLMConfig(BaseModel):
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(
-        env_prefix="VIDEOGEN_",
-        env_nested_delimiter="__",
-        extra="ignore",
-    )
-
     input: InputConfig | None = None
     voice: VoiceConfig = Field(default_factory=VoiceConfig)
     captions: CaptionsConfig = Field(default_factory=CaptionsConfig)
@@ -239,7 +232,7 @@ def load_config(config_path: Path | None = None) -> Settings:
     # Resolve relative paths relative to config file location
     if config_path and "input" in data:
         base = config_path.parent
-        for key in ("pptx", "logo", "background_music"):
+        for key in ("pptx", "logo"):
             if key in data["input"] and data["input"][key]:
                 p = Path(data["input"][key])
                 if not p.is_absolute():

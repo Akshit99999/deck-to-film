@@ -3,7 +3,7 @@
  */
 
 import React from "react";
-import { useCurrentFrame, useVideoConfig, Audio } from "remotion";
+import { useCurrentFrame, useVideoConfig, Audio, Img } from "remotion";
 import { spring, remap, easeOutCubic } from "../lib/easing";
 import { withAlpha } from "../lib/theme";
 import { resolveAsset } from "../lib/assets";
@@ -14,6 +14,7 @@ export const OutroScene: React.FC<SceneProps> = ({
   scene,
   theme,
   durationFrames,
+  logoPath,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -61,6 +62,12 @@ export const OutroScene: React.FC<SceneProps> = ({
 
       {/* Content */}
       <div style={{ position: "relative", zIndex: 10, textAlign: "center", maxWidth: 1000, padding: "0 80px" }}>
+        {logoPath ? (
+          <Img
+            src={resolveAsset(logoPath)}
+            style={{ height: 64, objectFit: "contain", marginBottom: 28, opacity: headingProgress }}
+          />
+        ) : null}
         <h2
           style={{
             fontFamily: theme.fontHeading,

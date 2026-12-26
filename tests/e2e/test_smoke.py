@@ -119,7 +119,7 @@ def minimal_plan() -> dict:
             {
                 "name": "main_flow",
                 "description": "Click the CTA button",
-                "estimated_secs": 10,
+                "estimated_secs": 20,
                 "start_url": "/",
                 "steps": [
                     {
@@ -183,12 +183,10 @@ class TestPlannerWithMock:
         plan_path = build_dir / "plan.json"
         plan_path.write_text(json.dumps(minimal_plan))
 
-        # Write matching cache meta
-        import hashlib
-        key = hashlib.sha256((deck.full_text + json.dumps(analysis.to_dict())).encode()).hexdigest()[:16]
-        (build_dir / "plan_meta.json").write_text(json.dumps({"cache_key": key}))
-
         planner = Planner(cfg)
+        # Write matching cache meta using the same key logic as the planner
+        key = planner.cache_key(deck, analysis)
+        (build_dir / "plan_meta.json").write_text(json.dumps({"cache_key": key}))
         plan = planner.plan(deck, analysis, build_dir, dry_run=False)
 
         assert isinstance(plan, VideoPlan)
