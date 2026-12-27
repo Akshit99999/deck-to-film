@@ -151,6 +151,12 @@ class MusicConfig(BaseModel):
 class RenderConfig(BaseModel):
     width: int = 1920
     height: int = 1080
+    output_scale: float = Field(
+        default=1.0,
+        ge=1.0,
+        le=2.0,
+        description="Output scale: 2 renders 4K from a 1080p layout",
+    )
     fps: int = 30
     concurrency: int = Field(default=4, ge=1, le=16)
     parallel_scenes: int = Field(default=2, ge=1, le=8)  # scenes rendered at the same time
@@ -173,6 +179,8 @@ class PacingConfig(BaseModel):
 
 class DemoConfig(BaseModel):
     max_flows: int = Field(default=5, ge=1, le=10)
+    capture_width: int = Field(default=1920, ge=640, le=3840, description="Desktop demo viewport width")
+    capture_height: int = Field(default=1080, ge=360, le=2160, description="Desktop demo viewport height")
     flow_min_secs: int = 30
     flow_max_secs: int = 60
     total_min_secs: int = 120

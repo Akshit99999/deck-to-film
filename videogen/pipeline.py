@@ -175,7 +175,12 @@ class Pipeline:
         demo_dir = self.build_dir / "demo"
         demo_dir.mkdir(parents=True, exist_ok=True)
 
-        capture = DemoCapture(output_dir=demo_dir, mask_sensitive=self.cfg.demo.mask_sensitive)
+        capture = DemoCapture(
+            output_dir=demo_dir,
+            mask_sensitive=self.cfg.demo.mask_sensitive,
+            width=self.cfg.demo.capture_width,
+            height=self.cfg.demo.capture_height,
+        )
         mobile_capture = (
             DemoCapture(
                 output_dir=demo_dir,

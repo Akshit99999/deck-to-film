@@ -63,12 +63,16 @@ export const AvatarPresenter: React.FC<AvatarPresenterProps> = ({
   const energy = hasEnvelope ? _clamp(envEnergy, 0.05, 1) : _clamp(rawEnergy * gapGate, 0.08, 1);
   const mouthOpen = speaking ? 3 + energy * 17 : 2;
 
-  // Blink every ~3.2 s.
+  // Blink about every 3.2 s. Some cycles get a quick double blink.
+  const blinkCycle = Math.floor(t / 3.2);
   const blinkPhase = (t % 3.2) / 3.2;
-  const eyeOpen = blinkPhase < 0.04 || (blinkPhase > 0.05 && blinkPhase < 0.065) ? 0.12 : 1;
+  const doubleBlink = blinkCycle % 3 === 1 && blinkPhase > 0.4 && blinkPhase < 0.445;
+  const eyeOpen = blinkPhase < 0.04 || (blinkPhase > 0.05 && blinkPhase < 0.065) || doubleBlink ? 0.12 : 1;
 
   const bobY = Math.sin(t * 1.9) * 3.5;
   const tilt = Math.sin(t * 0.9) * 1.8 + (speaking && inWindow ? Math.sin(t * 6.2) * 0.6 : 0);
+  // Small head nod on louder speech syllables.
+  const nod = speaking ? Math.sin(t * 5.6) * 2.4 * energy : 0;
 
   const position: React.CSSProperties =
     options.position === "top-right"
@@ -144,7 +148,7 @@ export const AvatarPresenter: React.FC<AvatarPresenterProps> = ({
 
           <circle cx="120" cy="112" r="98" fill="url(#avatarBack)" />
 
-          <g transform={`rotate(${tilt} 120 150) translate(0 ${Math.sin(t * 1.5) * 1.5})`}>
+          <g transform={`rotate(${tilt} 120 150) translate(0 ${Math.sin(t * 1.5) * 1.5 + nod})`}>
             {options.style === "bot" ? (
               <BotFace
                 accent={accent}
@@ -239,7 +243,7 @@ const PresenterFace: React.FC<{
   energy: number;
   t: number;
 }> = ({ accent, secondary, mouthOpen, eyeOpen, energy, t }) => {
-  const browRaise = energy * 3;
+  const browRaise = energy * 4.5;
   return (
     <>
       {/* Shoulders */}

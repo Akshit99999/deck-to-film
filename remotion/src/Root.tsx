@@ -67,29 +67,54 @@ const SceneDispatch: React.FC<{
   const isPush = scene.transition_in === "camera_push";
   const isDissolve = scene.transition_in === "dissolve";
 
-  const enterTransform = isPush
-    ? `scale(${1.06 - entrance * 0.06})`
-    : isWipe
-    ? `translateX(${(1 - entrance) * 40}px) scale(${0.985 + entrance * 0.015})`
-    : `translateY(${(1 - entrance) * (isDissolve ? 16 : 30)}px) scale(${isDissolve ? 0.98 + entrance * 0.02 : 0.992 + entrance * 0.008})`;
+  // Slow camera push-in and sway over the whole scene.
+  const life = durationFrames > 1 ? Math.min(1, Math.max(0, frame / (durationFrames - 1))) : 0;
+  const driftScale = 1.015 + life * 0.045;
+  const driftX = Math.sin(life * Math.PI) * 14;
+  const driftY = -life * 10;
+
+  let enterTransform: string;
+  let exitTransform: string;
+  if (isPush) {
+    enterTransform = `scale(${1.16 - entrance * 0.16})`;
+    exitTransform = `scale(${1 + exitProgress * 0.08})`;
+  } else if (isWipe) {
+    enterTransform = `translateX(${(1 - entrance) * 110}px) scale(${0.985 + entrance * 0.015})`;
+    exitTransform = `translateX(${-exitProgress * 90}px) scale(${0.99 + exitProgress * 0.01})`;
+  } else if (isDissolve) {
+    enterTransform = `scale(${1.04 - entrance * 0.04})`;
+    exitTransform = `scale(${1 - exitProgress * 0.02})`;
+  } else {
+    enterTransform = `translateY(${(1 - entrance) * 60}px) scale(${0.985 + entrance * 0.015})`;
+    exitTransform = `translateY(${-exitProgress * 46}px) scale(${0.995 + exitProgress * 0.005})`;
+  }
+
+  const blurEnter = (1 - entrance) * (isPush ? 14 : 7);
+  const blurExit = exitProgress * (isPush ? 10 : 4);
+  const blur = blurEnter + blurExit;
 
   return (
     <AbsoluteFill
       style={{
         opacity: entrance * exit,
-        transform: `${enterTransform} scale(${1 + exitProgress * 0.012})`,
-        filter: entrance < 0.99 || exitProgress > 0.01
-          ? `blur(${(1 - entrance) * 8 + exitProgress * 4}px)`
-          : undefined,
+        transform: `${enterTransform} ${exitTransform}`,
+        filter: blur > 0.05 ? `blur(${blur}px)` : undefined,
         clipPath: isWipe ? `inset(0 ${(1 - entrance) * 100}% 0 0)` : undefined,
       }}
     >
-      <Component
-        scene={scene}
-        theme={theme}
-        durationFrames={durationFrames}
-        logoPath={logoPath}
-      />
+      <AbsoluteFill
+        style={{
+          transform: `translate(${driftX}px, ${driftY}px) scale(${driftScale})`,
+          transformOrigin: "center center",
+        }}
+      >
+        <Component
+          scene={scene}
+          theme={theme}
+          durationFrames={durationFrames}
+          logoPath={logoPath}
+        />
+      </AbsoluteFill>
       {showAvatar && avatar && (
         <AvatarPresenter
           options={avatar}

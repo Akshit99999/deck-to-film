@@ -19,6 +19,7 @@ export interface SceneData {
   stat_label: string | null;
   audio_path: string;
   audio_envelope?: number[];
+  word_timings?: [string, number, number][];
   duration_secs: number;
   demo_video_path?: string;
   demo_actions?: DemoAction[];

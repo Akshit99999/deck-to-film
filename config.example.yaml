@@ -41,6 +41,7 @@ captions:
 render:
   width: 1920
   height: 1080
+  output_scale: 1        # 2 = render 4K (3840x2160) from the 1080p layout
   fps: 30
   concurrency: 4         # Remotion render concurrency
   parallel_scenes: 2     # Scenes rendered at the same time (1 = one by one)
@@ -89,6 +90,8 @@ pacing:
 demo:
   max_flows: 5           # Maximum demo flows to record
   mask_sensitive: true   # Blur emails, tokens, keys in demo footage
+  capture_width: 1920    # Desktop capture viewport width (2560 for 4K output)
+  capture_height: 1080   # Desktop capture viewport height (1440 for 4K output)
 
 llm:
   provider: auto        # auto | gemini | anthropic

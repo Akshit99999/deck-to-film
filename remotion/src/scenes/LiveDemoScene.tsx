@@ -10,6 +10,7 @@ import { withAlpha } from "../lib/theme";
 import { resolveAsset } from "../lib/assets";
 import { DeviceFrame } from "../components/DeviceFrame";
 import { CinematicBackdrop } from "../components/CinematicBackdrop";
+import { KineticText } from "../components/KineticText";
 import type { SceneProps } from "./types";
 
 export const LiveDemoScene: React.FC<SceneProps> = ({
@@ -93,7 +94,7 @@ export const LiveDemoScene: React.FC<SceneProps> = ({
             opacity: introProgress,
           }}
         >
-          {scene.heading}
+          <KineticText text={scene.heading} timings={scene.word_timings} />
         </h2>
       </div>
 

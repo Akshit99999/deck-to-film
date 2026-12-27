@@ -66,11 +66,15 @@ _CURSOR_JS = """
 _CAPTURE_VERSION = "v3"
 
 
-def _capture_geometry(mobile: bool) -> tuple[dict[str, int], dict[str, int]]:
+def _capture_geometry(
+    mobile: bool, width: int | None = None, height: int | None = None
+) -> tuple[dict[str, int], dict[str, int]]:
     """Return (viewport, recorded video size) for the capture mode."""
     if mobile:
         return {"width": 390, "height": 844}, {"width": 780, "height": 1688}
-    return {"width": 1920, "height": 1080}, {"width": 1920, "height": 1080}
+    w = int(width or 1920)
+    h = int(height or 1080)
+    return {"width": w, "height": h}, {"width": w, "height": h}
 
 
 def step_hold_secs(step: DemoStep) -> float:
@@ -167,12 +171,22 @@ class DemoCapture:
     """Records Playwright browser flows."""
 
     def __init__(
-        self, output_dir: Path, mask_sensitive: bool = True, mobile: bool = False
+        self,
+        output_dir: Path,
+        mask_sensitive: bool = True,
+        mobile: bool = False,
+        width: int | None = None,
+        height: int | None = None,
     ) -> None:
         self.output_dir = output_dir
         self.mask_sensitive = mask_sensitive
         self.mobile = mobile
+        self.width = width
+        self.height = height
         output_dir.mkdir(parents=True, exist_ok=True)
+
+    def _geometry(self) -> tuple[dict[str, int], dict[str, int]]:
+        return _capture_geometry(self.mobile, self.width, self.height)
 
     def capture_flow_sync(self, flow: DemoFlow, base_url: str) -> FlowCapture:
         """Synchronous wrapper around the async capture."""
@@ -180,13 +194,19 @@ class DemoCapture:
 
     async def capture_flow(self, flow: DemoFlow, base_url: str) -> FlowCapture:
         """Record one demo flow. Returns FlowCapture with video path."""
-        cache_key = _flow_cache_key(flow, base_url, mobile=self.mobile)
+        viewport, record_size = self._geometry()
+        cache_key = _flow_cache_key(
+            flow,
+            base_url,
+            mobile=self.mobile,
+            width=viewport["width"],
+            height=viewport["height"],
+        )
         suffix = "_mobile" if self.mobile else ""
         video_path = self.output_dir / f"{flow.name}{suffix}_{cache_key}.webm"
         if video_path.exists():
             logger.info("Demo cache hit: %s", video_path)
             sidecar = video_path.with_suffix(".json")
-            viewport, record_size = _capture_geometry(self.mobile)
             capture = FlowCapture(
                 flow_name=flow.name,
                 video_path=video_path,
@@ -218,7 +238,7 @@ class DemoCapture:
             return capture
 
         logger.info("Capturing flow '%s' at %s", flow.name, base_url)
-        viewport, record_size = _capture_geometry(self.mobile)
+        viewport, record_size = self._geometry()
         capture = FlowCapture(
             flow_name=flow.name,
             video_path=video_path,
@@ -230,7 +250,13 @@ class DemoCapture:
         )
 
         async with async_playwright() as pw:
-            async with _clean_browser(pw, video_path.parent, mobile=self.mobile) as (context, _):
+            async with _clean_browser(
+                pw,
+                video_path.parent,
+                mobile=self.mobile,
+                width=self.width,
+                height=self.height,
+            ) as (context, _):
                 # Playwright starts recording when the page is created, so this
                 # timestamp matches the video start. Actions are relative to it.
                 start_ms = time.time() * 1000
@@ -436,10 +462,14 @@ class DemoCapture:
 
 @asynccontextmanager
 async def _clean_browser(
-    pw: Playwright, video_dir: Path, mobile: bool = False
+    pw: Playwright,
+    video_dir: Path,
+    mobile: bool = False,
+    width: int | None = None,
+    height: int | None = None,
 ) -> AsyncGenerator[tuple[BrowserContext, Any], None]:
     """Launch a clean Chromium with no bookmarks, extensions, or banners."""
-    viewport, record_size = _capture_geometry(mobile)
+    viewport, record_size = _capture_geometry(mobile, width, height)
     window_size = f"{viewport['width']},{viewport['height']}"
     browser = await pw.chromium.launch(
         headless=True,
@@ -614,11 +644,19 @@ def _resolve_locator(page: Page, target: str):  # type: ignore[no-untyped-def]
     return page.locator(target)
 
 
-def _flow_cache_key(flow: DemoFlow, base_url: str, mobile: bool = False) -> str:
+def _flow_cache_key(
+    flow: DemoFlow,
+    base_url: str,
+    mobile: bool = False,
+    width: int | None = None,
+    height: int | None = None,
+) -> str:
+    size = f"|{width}x{height}" if width and height else ""
     data = (
         json.dumps(flow.model_dump())
         + base_url
         + ("|mobile" if mobile else "")
+        + size
         + f"|{_CAPTURE_VERSION}"
     )
     return hashlib.sha256(data.encode()).hexdigest()[:10]

@@ -37,7 +37,7 @@ from videogen.voice import SceneAudio, audio_envelope
 logger = logging.getLogger(__name__)
 console = Console()
 
-_CACHE_VERSION = 2
+_CACHE_VERSION = 3
 
 
 class Renderer:
@@ -48,6 +48,18 @@ class Renderer:
         self.render_cfg: RenderConfig = cfg.render
         self.remotion_dir = remotion_dir
         self._bundle_dir: Path | None = None
+
+    def _output_scale(self) -> float:
+        """Return the render scale factor (1 = layout size, 2 = double)."""
+        value = float(getattr(self.render_cfg, "output_scale", 1.0) or 1.0)
+        if self.render_cfg.low_res_preview:
+            return 0.5
+        return max(1.0, min(2.0, value))
+
+    def _output_size(self, width: int, height: int) -> tuple[int, int]:
+        """Return the final pixel size after output scaling."""
+        scale = self._output_scale()
+        return round(width * scale), round(height * scale)
 
     def render(
         self,
@@ -124,6 +136,7 @@ class Renderer:
         if srt_path and srt_path.exists() and burn_in:
             if has_subtitle_filter():
                 demo_ranges = _demo_scene_ranges(plan, scene_audios)
+                out_w, out_h = self._output_size(width, height)
                 burned = burn_captions(
                     clean_out,
                     srt_path,
@@ -133,8 +146,8 @@ class Renderer:
                         getattr(getattr(self.cfg, "captions", None), "font_size_px", 44)
                     ),
                     demo_ranges=demo_ranges,
-                    width=width,
-                    height=height,
+                    width=out_w,
+                    height=out_h,
                     crf=self.render_cfg.crf,
                 )
             else:
@@ -232,6 +245,12 @@ class Renderer:
             s = scene.model_dump()
             s["audio_path"] = audio_map.get(scene.index, "")
             s["duration_secs"] = durations.get(scene.index, 10.0)
+            scene_timings = scene_words.get(scene.index, [])
+            if scene_timings:
+                s["word_timings"] = [
+                    [word, round(start, 3), round(end, 3)]
+                    for word, start, end in scene_timings
+                ]
             audio_file = audio_paths.get(scene.index)
             s["audio_envelope"] = (
                 audio_envelope(audio_file, self.render_cfg.fps)
@@ -552,6 +571,7 @@ class Renderer:
             "height": height,
             "fps": fps,
             "low_res": bool(self.render_cfg.low_res_preview),
+            "scale": self._output_scale(),
         }
         if variant == "captioned":
             payload["srt_content"] = plan_props.get("srt_content", "")
@@ -727,6 +747,8 @@ class Renderer:
             cmd.append(f"--gl={self.render_cfg.gl}")
         if self.render_cfg.low_res_preview:
             cmd += ["--scale", "0.5"]
+        elif self._output_scale() != 1.0:
+            cmd += ["--scale", str(self._output_scale())]
 
         logger.debug("Running: %s", " ".join(cmd))
         result = subprocess.run(cmd, cwd=self.remotion_dir)

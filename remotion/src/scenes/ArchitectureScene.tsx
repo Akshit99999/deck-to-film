@@ -9,6 +9,7 @@ import { spring, remap, easeOutCubic } from "../lib/easing";
 import { withAlpha } from "../lib/theme";
 import { resolveAsset } from "../lib/assets";
 import { CinematicBackdrop } from "../components/CinematicBackdrop";
+import { KineticText } from "../components/KineticText";
 import type { SceneProps } from "./types";
 
 interface Node {
@@ -99,7 +100,7 @@ export const ArchitectureScene: React.FC<SceneProps> = ({
           margin: 0,
         }}
       >
-        {scene.heading}
+        <KineticText text={scene.heading} timings={scene.word_timings} />
       </h2>
 
       {hasSlide && slideSrc ? (

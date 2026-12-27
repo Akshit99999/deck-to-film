@@ -4,6 +4,7 @@ import { spring, remap, easeOutCubic, easeInOutCubic, easeOutExpo } from "../lib
 import { withAlpha } from "../lib/theme";
 import { resolveAsset } from "../lib/assets";
 import { CinematicBackdrop } from "../components/CinematicBackdrop";
+import { KineticText } from "../components/KineticText";
 import type { SceneProps } from "./types";
 
 export const StatScene: React.FC<SceneProps> = ({
@@ -14,9 +15,11 @@ export const StatScene: React.FC<SceneProps> = ({
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
-  const t = spring(frame / fps, 200, 16);
+  const t = spring(frame / fps, 200, 12);
   const ringT = easeInOutCubic(remap(frame, fps * 0.15, fps * 1.15, 0, 1));
   const countT = easeOutExpo(remap(frame, fps * 0.1, fps * 1.1, 0, 1));
+  // One soft glow burst when the count lands on the final value.
+  const doneT = easeOutCubic(remap(frame, fps * 1.05, fps * 1.6, 0, 1));
   const pulse = 0.5 + 0.5 * Math.sin((frame / fps) * 2.1);
   const headingProgress = easeOutCubic(remap(frame, fps * 0.3, fps * 0.8, 0, 1));
   const hasSlide = scene.assets && scene.assets.length > 0 && scene.assets[0].endsWith(".png");
@@ -98,6 +101,19 @@ export const StatScene: React.FC<SceneProps> = ({
                 transform={`rotate(${-90 + (frame / fps) * 9} ${ringSize / 2} ${ringSize / 2})`}
                 style={{ filter: `drop-shadow(0 0 ${12 + pulse * 8}px ${theme.accent})` }}
               />
+              {/* Overshoot glow burst on count finish */}
+              {doneT < 1 && (
+                <circle
+                  cx={ringSize / 2}
+                  cy={ringSize / 2}
+                  r={ringRadius}
+                  fill="none"
+                  stroke={theme.accent}
+                  strokeWidth={3}
+                  opacity={(1 - doneT) * 0.75}
+                  transform={`translate(${ringSize / 2} ${ringSize / 2}) scale(${1 + doneT * 0.24}) translate(${-ringSize / 2} ${-ringSize / 2})`}
+                />
+              )}
               <circle
                 cx={ringSize / 2}
                 cy={ringSize / 2}
@@ -129,8 +145,8 @@ export const StatScene: React.FC<SceneProps> = ({
                   color: theme.text,
                   lineHeight: 1,
                   letterSpacing: "-0.04em",
-                  transform: `scale(${0.94 + Math.min(t, 1) * 0.06})`,
-                  textShadow: `0 0 ${18 + pulse * 16}px ${withAlpha(theme.accent, 0.35)}`,
+                  transform: `scale(${0.9 + t * 0.1})`,
+                  textShadow: `0 0 ${18 + pulse * 16 + (1 - doneT) * 22 * (doneT > 0 ? 1 : 0)}px ${withAlpha(theme.accent, 0.35)}`,
                 }}
               >
                 {displayValue}
@@ -165,7 +181,7 @@ export const StatScene: React.FC<SceneProps> = ({
               letterSpacing: "-0.02em",
             }}
           >
-            {scene.heading}
+            <KineticText text={scene.heading} timings={scene.word_timings} />
           </h2>
         </div>
 

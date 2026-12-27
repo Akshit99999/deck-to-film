@@ -8,6 +8,8 @@ import { spring, remap, easeOutCubic } from "../lib/easing";
 import { withAlpha } from "../lib/theme";
 import { resolveAsset } from "../lib/assets";
 import { CinematicBackdrop } from "../components/CinematicBackdrop";
+import { KineticText } from "../components/KineticText";
+import { timeForText } from "../lib/words";
 import type { SceneProps } from "./types";
 
 export const OutroScene: React.FC<SceneProps> = ({
@@ -88,11 +90,16 @@ export const OutroScene: React.FC<SceneProps> = ({
             letterSpacing: "-0.03em",
           }}
         >
-          {scene.heading}
+          <KineticText text={scene.heading} timings={scene.word_timings} />
         </h2>
 
         {scene.bullets.map((b, i) => {
-          const bp = easeOutCubic(remap(frame, fps * (0.45 + i * 0.12), fps * (0.95 + i * 0.12), 0, 1));
+          const startAt = timeForText(
+            b,
+            scene.word_timings,
+            0.45 + i * Math.min(0.6, (durationFrames / fps) * 0.35 / Math.max(1, scene.bullets.length)),
+          );
+          const bp = easeOutCubic(remap(frame, fps * startAt, fps * (startAt + 0.5), 0, 1));
           return (
             <p
               key={i}

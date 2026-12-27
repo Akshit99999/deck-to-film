@@ -1,6 +1,8 @@
 import React from "react";
 import { Audio, Img, useCurrentFrame, useVideoConfig } from "remotion";
 import { CinematicBackdrop } from "../components/CinematicBackdrop";
+import { KineticText } from "../components/KineticText";
+import { timeForText } from "../lib/words";
 import { easeOutCubic, easeOutExpo, remap, spring } from "../lib/easing";
 import { resolveAsset } from "../lib/assets";
 import { withAlpha } from "../lib/theme";
@@ -11,6 +13,7 @@ export const BulletsScene: React.FC<SceneProps> = ({ scene, theme, durationFrame
   const { fps } = useVideoConfig();
   const heading = easeOutExpo(remap(frame, 0, fps * 0.7, 0, 1));
   const count = scene.bullets.length;
+  const sceneSecs = durationFrames / fps;
   const slot = durationFrames / Math.max(1, count);
   const tPos = frame / Math.max(1, slot);
   const activeIndex = Math.min(count - 1, Math.max(0, Math.floor(tPos)));
@@ -26,10 +29,15 @@ export const BulletsScene: React.FC<SceneProps> = ({ scene, theme, durationFrame
       <div style={{ position: "relative", zIndex: 1, width: "100%", padding: "0 100px", display: "grid", gridTemplateColumns: hasSlide ? "0.95fr 1.05fr" : "0.8fr 1.2fr", gap: 60, alignItems: "center" }}>
         <section>
           <div style={{ color: theme.accent, fontFamily: theme.fontBody, fontSize: 18, fontWeight: 800, letterSpacing: ".16em", textTransform: "uppercase", opacity: heading }}>Key capability</div>
-          <h2 style={{ fontFamily: theme.fontHeading, fontSize: hasSlide ? 56 : 72, fontWeight: 800, color: theme.text, lineHeight: 1.06, letterSpacing: "-.045em", margin: "16px 0 24px", opacity: heading, transform: `translateY(${(1 - heading) * 32}px)` }}>{scene.heading}</h2>
+          <h2 style={{ fontFamily: theme.fontHeading, fontSize: hasSlide ? 56 : 72, fontWeight: 800, color: theme.text, lineHeight: 1.06, letterSpacing: "-.045em", margin: "16px 0 24px", opacity: heading, transform: `translateY(${(1 - heading) * 32}px)` }}><KineticText text={scene.heading} timings={scene.word_timings} /></h2>
           <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 10 }}>
             {scene.bullets.map((bullet, index) => {
-              const delay = fps * (0.2 + index * 0.12);
+              const startAt = timeForText(
+                bullet,
+                scene.word_timings,
+                0.25 + index * Math.min(0.55, (sceneSecs * 0.4) / Math.max(1, count)),
+              );
+              const delay = fps * startAt;
               const progress = spring(Math.max(0, (frame - delay) / fps), 170, 18);
               const weight = weightFor(index);
               const isActive = index === activeIndex;
@@ -96,7 +104,12 @@ export const BulletsScene: React.FC<SceneProps> = ({ scene, theme, durationFrame
         ) : (
           <section style={{ display: "flex", flexDirection: "column", gap: 14 }}>
             {scene.bullets.map((bullet, index) => {
-              const delay = fps * (0.22 + index * 0.14);
+              const startAt = timeForText(
+                bullet,
+                scene.word_timings,
+                0.25 + index * Math.min(0.55, (sceneSecs * 0.4) / Math.max(1, count)),
+              );
+              const delay = fps * startAt;
               const progress = spring(Math.max(0, (frame - delay) / fps), 170, 18);
               const weight = weightFor(index);
               return (

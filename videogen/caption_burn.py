@@ -116,6 +116,15 @@ def build_ass(
     def _is_demo(start: float) -> bool:
         return any(lo <= start <= hi for lo, hi in demo_ranges)
 
+    # Scale type, outline and margins with the output height so a 4K burn
+    # keeps the same look as 1080p.
+    s = float(height) / 1080.0
+    font = round(font_size_px * s)
+    outline = max(1, round(14 * s))
+    margin_h = round(80 * s)
+    margin_v = round(80 * s)
+    margin_v_demo = round(200 * s)
+
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {width}
@@ -125,8 +134,8 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Caption,Inter,{font_size_px},{text_color},&H00FFFFFF,{box_color},{box_color},-1,0,0,0,100,100,0,0,3,14,0,2,80,80,80,1
-Style: CaptionDemo,Inter,{font_size_px},{text_color},&H00FFFFFF,{box_color},{box_color},-1,0,0,0,100,100,0,0,3,14,0,2,80,80,200,1
+Style: Caption,Inter,{font},{text_color},&H00FFFFFF,{box_color},{box_color},-1,0,0,0,100,100,0,0,3,{outline},0,2,{margin_h},{margin_h},{margin_v},1
+Style: CaptionDemo,Inter,{font},{text_color},&H00FFFFFF,{box_color},{box_color},-1,0,0,0,100,100,0,0,3,{outline},0,2,{margin_h},{margin_h},{margin_v_demo},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text

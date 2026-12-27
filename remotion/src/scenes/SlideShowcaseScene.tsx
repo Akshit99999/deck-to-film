@@ -9,6 +9,8 @@ import { spring, remap, easeOutCubic } from "../lib/easing";
 import { withAlpha } from "../lib/theme";
 import { resolveAsset } from "../lib/assets";
 import { CinematicBackdrop } from "../components/CinematicBackdrop";
+import { KineticText } from "../components/KineticText";
+import { timeForText } from "../lib/words";
 import type { SceneProps } from "./types";
 
 export const SlideShowcaseScene: React.FC<SceneProps> = ({
@@ -59,12 +61,17 @@ export const SlideShowcaseScene: React.FC<SceneProps> = ({
             letterSpacing: "-0.02em",
           }}
         >
-          {scene.heading}
+          <KineticText text={scene.heading} timings={scene.word_timings} />
         </h2>
 
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           {scene.bullets.map((b, i) => {
-            const bp = easeOutCubic(remap(frame, fps * (0.4 + i * 0.15), fps * (0.9 + i * 0.15), 0, 1));
+            const startAt = timeForText(
+              b,
+              scene.word_timings,
+              0.4 + i * Math.min(0.7, (durationFrames / fps) * 0.4 / Math.max(1, scene.bullets.length)),
+            );
+            const bp = easeOutCubic(remap(frame, fps * startAt, fps * (startAt + 0.5), 0, 1));
             return (
               <div
                 key={i}
