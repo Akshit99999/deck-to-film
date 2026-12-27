@@ -209,13 +209,16 @@ def audio_envelope(path: Path, fps: int = 30) -> list[float]:
     except ImportError:  # pragma: no cover - numpy is an install requirement
         return []
     sample_rate = 16000
-    result = subprocess.run(
-        [
-            "ffmpeg", "-v", "error", "-i", str(path),
-            "-ac", "1", "-ar", str(sample_rate), "-f", "s16le", "-",
-        ],
-        capture_output=True,
-    )
+    try:
+        result = subprocess.run(
+            [
+                "ffmpeg", "-v", "error", "-i", str(path),
+                "-ac", "1", "-ar", str(sample_rate), "-f", "s16le", "-",
+            ],
+            capture_output=True,
+        )
+    except OSError:
+        return []
     if result.returncode != 0 or not result.stdout:
         return []
     samples = np.frombuffer(result.stdout, dtype=np.int16).astype(np.float32) / 32768.0

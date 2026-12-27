@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -225,6 +226,8 @@ class TestDemoQA:
 
 class TestAudioEnvelope:
     def test_envelope_has_one_value_per_frame(self, tmp_path):
+        if not shutil.which("ffmpeg"):
+            pytest.skip("ffmpeg not available")
         audio = tmp_path / "a.mp3"
         result = subprocess.run(
             [
@@ -239,3 +242,10 @@ class TestAudioEnvelope:
         assert 55 <= len(env) <= 65
         assert max(env) == pytest.approx(1.0)
         assert min(env) > 0.5  # sine wave is steady loudness
+
+    def test_missing_ffmpeg_returns_empty_list(self, tmp_path, monkeypatch):
+        def _raise(*args, **kwargs):
+            raise FileNotFoundError("ffmpeg")
+
+        monkeypatch.setattr(subprocess, "run", _raise)
+        assert audio_envelope(tmp_path / "missing.mp3", fps=30) == []

@@ -178,7 +178,11 @@ def retime_clip(
         "-pix_fmt", "yuv420p", "-movflags", "+faststart",
         str(dst.resolve()),
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True)
+    except OSError as exc:
+        logger.warning("Demo clip retime skipped: %s", exc)
+        return False
     if result.returncode != 0 or not dst.exists():
         logger.warning("Demo clip retime failed: %s", result.stderr[-300:])
         return False
