@@ -204,6 +204,13 @@ sidecar records the viewport size, step boxes, and cursor points. Remotion then
 plays each clip once at a fitted speed, draws the cursor and click ripple, zooms
 smoothly into each step, and shows the step label and progress dots.
 
+**Feature coverage:** the repo analyzer lists every page route and its visible
+UI labels (headings, buttons, field placeholders). The planner must cover every
+static user-facing route with real demo steps. Each step's cue and each demo
+scene's narration must explain the feature with one concrete example. If a
+route is still missing after planning, a coverage repair pass adds it. Give the
+demo enough room: raise `input.target_length_secs` when the app has many pages.
+
 ---
 
 ## Hand-editing captions

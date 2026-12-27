@@ -51,6 +51,7 @@ class RepoAnalysis:
     port: int
     install_command: str
     routes: list[str] = field(default_factory=list)
+    ui_hints: dict[str, list[str]] = field(default_factory=dict)  # route -> visible labels
     main_flows: list[str] = field(default_factory=list)
     auth_required: bool = False
     env_vars_needed: list[str] = field(default_factory=list)  # names only, no values
@@ -70,6 +71,7 @@ class RepoAnalysis:
             "port": self.port,
             "install_command": self.install_command,
             "routes": self.routes,
+            "ui_hints": self.ui_hints,
             "main_flows": self.main_flows,
             "auth_required": self.auth_required,
             "env_vars_needed": self.env_vars_needed,
@@ -171,7 +173,12 @@ def analyze_repo(repo_path: Path, repo_url: str) -> RepoAnalysis:
     analysis.env_vars_needed = _find_env_var_names(app_path)
 
     # Detect routes
-    analysis.routes = _find_routes(app_path, analysis.framework)
+    route_files = _route_files(app_path)
+    if route_files:
+        analysis.routes = sorted({route for route, _ in route_files})[:40]
+        analysis.ui_hints = _extract_ui_hints(route_files)
+    else:
+        analysis.routes = _find_routes(app_path, analysis.framework)
 
     # Infer auth
     analysis.auth_required = _has_auth(app_path)
@@ -360,29 +367,129 @@ def _find_env_var_names(repo_path: Path) -> list[str]:
     return sorted(env_names)
 
 
-def _find_routes(repo_path: Path, framework: str) -> list[str]:
-    """Detect URL routes/pages from file structure."""
-    routes: list[str] = []
+_EXTS = (".tsx", ".jsx", ".ts", ".js", ".vue", ".svelte")
+_APP_SPECIAL_FILES = {
+    "layout", "template", "loading", "error", "not-found", "global-error",
+    "route", "sitemap", "robots", "opengraph-image", "icon", "manifest",
+}
 
-    _EXTS = (".tsx", ".jsx", ".ts", ".js", ".vue", ".svelte")
 
-    # Next.js / Nuxt: pages directory
-    for pages_dir in (
+def _normalize_app_route(rel: Path) -> str | None:
+    """Turn a Next.js app-router page path into a URL route.
+
+    Drops route groups `(console)`, parallel slots `@modal` and the final
+    `page` segment. Dynamic segments become `:param`.
+    """
+    parts = list(rel.with_suffix("").parts)
+    if not parts or parts[-1] != "page":
+        return None
+    segments: list[str] = []
+    for part in parts[:-1]:
+        if part.startswith("(") and part.endswith(")"):
+            continue
+        if part.startswith("@"):
+            continue
+        if part in {"_app", "_document", "_error"}:
+            return None
+        match = re.fullmatch(r"\[\[\.{0,3}([^\]]+)\]\]|\[\.{0,3}([^\]]+)\]", part)
+        if match:
+            part = ":" + (match.group(1) or match.group(2))
+        segments.append(part)
+    return "/" + "/".join(segments) if segments else "/"
+
+
+def _normalize_pages_route(rel: Path) -> str | None:
+    """Turn a Next.js pages-router / Vite page path into a URL route."""
+    parts = list(rel.with_suffix("").parts)
+    if not parts:
+        return None
+    if parts[-1] == "index":
+        parts = parts[:-1]
+    if parts and parts[-1] in {"_app", "_document", "_error"}:
+        return None
+    parts = [re.sub(r"^\[\.{0,3}(.+?)\]$", r":\1", p) for p in parts]
+    return "/" + "/".join(parts) if parts else "/"
+
+
+def _route_files(repo_path: Path) -> list[tuple[str, Path]]:
+    """Return (route, source file) for every page found, in stable order."""
+    found: dict[str, Path] = {}
+    for base_dir in (
         repo_path / "pages",
         repo_path / "app",  # Next.js 13 app router
         repo_path / "src" / "pages",
         repo_path / "src" / "app",
     ):
-        if pages_dir.exists():
-            for ext in _EXTS:
-                for f in pages_dir.rglob(f"*{ext}"):
-                    rel = f.relative_to(pages_dir)
-                    route = "/" + str(rel).replace("\\", "/")
-                    route = re.sub(r"\.(tsx|jsx|ts|js|vue|svelte)$", "", route)
-                    route = re.sub(r"/index$", "", route)
-                    route = re.sub(r"\[(.+?)\]", r":\1", route)
-                    if route and route not in routes:
-                        routes.append(route)
+        if not base_dir.exists():
+            continue
+        is_app = base_dir.name == "app"
+        for ext in _EXTS:
+            for f in sorted(base_dir.rglob(f"*{ext}")):
+                rel = f.relative_to(base_dir)
+                if is_app:
+                    if rel.with_suffix("").parts[-1] in _APP_SPECIAL_FILES:
+                        continue
+                    route = _normalize_app_route(rel)
+                else:
+                    route = _normalize_pages_route(rel)
+                if route and route not in found:
+                    found[route] = f
+    return list(found.items())
+
+
+def _extract_ui_hints(
+    route_files: list[tuple[str, Path]], max_per_route: int = 24
+) -> dict[str, list[str]]:
+    """Collect visible labels (headings, buttons, fields) for each route.
+
+    The planner uses these to write real selectors and concrete examples.
+    """
+    hints: dict[str, list[str]] = {}
+    for route, path in route_files:
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        labels: list[str] = []
+
+        def add(value: str) -> None:
+            clean = re.sub(r"\s+", " ", value).strip(" .:-—|·")
+            if not (2 <= len(clean) <= 60) or not re.search(r"[A-Za-z]", clean):
+                return
+            # Skip CSS class fragments and quoted code identifiers.
+            if re.search(
+                r"(?:^|\s)(?:w-|h-|text-|bg-|border-|flex|grid|px-|py-|p-|m-|gap-|"
+                r"rounded|inline|items-|justify-|font-|tracking-|hover:|disabled:|"
+                r"min-|max-|shadow|opacity-|absolute|relative|overflow-|cursor-|"
+                r"space-|leading-|shrink|z-)",
+                clean,
+            ):
+                return
+            if re.fullmatch(r"[a-z0-9_./-]+", clean):
+                return
+            if clean not in labels:
+                labels.append(clean)
+
+        for tag in ("h1", "h2", "h3"):
+            for body in re.findall(rf"<{tag}[^>]*>(.*?)</{tag}>", text, re.DOTALL):
+                add(re.sub(r"<[^>]+>", " ", re.sub(r"\{[^{}]*\}", " ", body)))
+        for attr in ("placeholder", "aria-label"):
+            for value in re.findall(rf'{attr}="([^"]+)"', text):
+                add(value)
+        for body in re.findall(r"<(?:button|a)[^>]*>(.*?)</(?:button|a)>", text, re.DOTALL):
+            # Keep quoted UI strings in JSX expressions (e.g. ternary labels).
+            for value in re.findall(r'["\']([A-Za-z][^"\']{1,40})["\']', body):
+                add(value)
+            plain = re.sub(r"<[^>]+>", " ", re.sub(r"\{[^{}]*\}", " ", body))
+            add(plain)
+        if labels:
+            hints[route] = labels[:max_per_route]
+    return hints
+
+
+def _find_routes(repo_path: Path, framework: str) -> list[str]:
+    """Detect URL routes/pages from file structure."""
+    routes = [route for route, _ in _route_files(repo_path)]
 
     # Django: look at urls.py
     if framework == "django":
@@ -394,7 +501,7 @@ def _find_routes(repo_path: Path, framework: str) -> list[str]:
             except Exception:
                 pass
 
-    return sorted(set(routes))[:30]  # cap for LLM
+    return sorted(set(routes))[:40]  # cap for LLM
 
 
 def _has_auth(repo_path: Path) -> bool:

@@ -136,6 +136,8 @@ class VideoPlan(BaseModel):
 # Prompts
 # ---------------------------------------------------------------------------
 
+_PLAN_PROMPT_VERSION = "3"
+
 _SYSTEM = """You are an expert product video director and scriptwriter.
 You receive a parsed PowerPoint deck and a repository analysis.
 Your job is to produce a structured JSON scene plan for a product video.
@@ -148,13 +150,16 @@ STRICT RULES:
 5. Demo flows cover only features that EXIST in the repo code.
 6. Respond ONLY with a single JSON object matching the VideoPlan schema.
 7. Each bullet is ≤9 words. Heading is ≤8 words.
-8. Treat the repository routes as the source of truth for the product tour. Cover the dashboard plus every distinct, user-facing product area that is relevant to the story; do not reduce a multi-page application to one or two generic demos.
-9. Every non-demo scene must have a visual job: use supplied deck assets for claims, architecture for systems, and focused editorial cards only for concise comparisons. Avoid repeating the same four bullets over a long narration.
-10. Live-demo scenes need a real flow that lasts approximately as long as their narration. Include short holds after each page change so viewers can read the actual interface, and combine related routes into an overview tour when that improves coverage.
-11. Voice casting: use only the voice names given in the configuration. If the user asks for multiple speakers, assign one consistent voice to each speaker. If no multi-voice casting is requested, set voice_id to null for every scene so the default voice is used.
-12. Keep all content specific to the supplied deck and repository. Do not use names, roles, or product areas from outside those sources.
-13. Keep each scene inside the scene length bounds given in Configuration. Keep the total narration close to the target length.
-14. Set has_responsive_mobile to true only when the repository has responsive CSS (media queries, mobile navigation, or a mobile UI framework).
+8. Demo coverage is MANDATORY. Treat repository routes and ui_hints as the source of truth for the product tour. Every static user-facing route in the repo must appear in a live demo flow: dashboards, maps, feeds, alerts, analytics, management/admin, scheduling, logistics, settings, login and every other distinct product area. Do not reduce a multi-page application to one or two generic page visits. Group related features into flows and add more live_demo scenes when needed.
+9. Every demoed feature must be shown in action and explained with a concrete example. Use the real button, link, field and placeholder labels from ui_hints. Prefer goto, click, type, scroll, hover and press steps that actually exercise the feature (for example: open the alerts page, type a plate number into its real search field, open the matching alert, and dispatch it). Do not use wait-only flows. Every step's narration_cue must name the feature and give one concrete example grounded in the repo or deck. Sample input is allowed only when it clearly reads as an example.
+10. Each live_demo scene's narration must explain, in step order, every feature shown in that scene and give a concrete example for each. Match the narration length to its flow. Do not describe features the flow does not show.
+11. Dynamic routes (with :param, e.g. /guard-duty/:guardId) must be reached by clicking a real item in a list, never by goto.
+12. Every non-demo scene must have a visual job: use supplied deck assets for claims, architecture for systems, and focused editorial cards only for concise comparisons. Avoid repeating the same four bullets over a long narration.
+13. Live-demo scenes need a real flow that lasts approximately as long as their narration. Include short holds after each page change so viewers can read the actual interface.
+14. Voice casting: use only the voice names given in the configuration. If the user asks for multiple speakers, assign one consistent voice to each speaker. If no multi-voice casting is requested, set voice_id to null for every scene so the default voice is used.
+15. Keep all content specific to the supplied deck and repository. Do not use names, roles, or product areas from outside those sources.
+16. Keep each scene inside the scene length bounds given in Configuration. Keep the total narration close to the target length. If the target is short, make the demo the largest section and keep non-demo scenes brief instead of dropping features.
+17. Set has_responsive_mobile to true only when the repository has responsive CSS (media queries, mobile navigation, or a mobile UI framework).
 """
 
 _USER_TEMPLATE = """
@@ -167,10 +172,17 @@ _USER_TEMPLATE = """
 ## Configuration
 - Target length: {target_secs} seconds ({target_mins:.1f} minutes)
 - Scene length bounds: {scene_min}-{scene_max} seconds each (total tolerance ±{total_tolerance}s)
+- Demo flows: at most {max_flows} flows, {flow_min}-{flow_max} seconds each
 - Voice: {voice_id}
 - Brand colors: {brand_colors}
 - Brand fonts: {brand_fonts}
 - Available demo credentials: {demo_creds}
+
+## Demo requirements (mandatory)
+- Cover EVERY static user-facing route in repo.routes with real demo steps. Use ui_hints for the real button, field, link and placeholder labels on each route.
+- If features do not fit in the current flows, group related routes into one flow or add another flow and its live_demo scene. Do not drop a feature because the target length is short.
+- Explain every feature with an example in its narration_cue and in the live_demo scene narration, e.g. "For example, I search the plate DL-3C-AB-1234 and the matching alert opens."
+- Open dynamic routes only by clicking a real list item. Never goto a route that contains :param.
 
 ## User Directives & Video Style
 - Video Style: {video_type}
@@ -244,8 +256,23 @@ Check for:
 3. Repetition — same point made in multiple scenes
 4. Demo feasibility — steps targeting elements unlikely to exist
 5. Total duration vs target (outside the given tolerance)
+6. Demo coverage — every static user-facing route in the repository routes must be visited by a demo flow (start_url, goto, or a target that references it). Add steps, flows and live_demo scenes for missing features instead of dropping them.
+7. Demo explanation — every demoed feature must be shown in action using real labels from ui_hints and explained with a concrete example in its narration_cue and live_demo scene narration. Replace generic or wait-only steps.
 Return the CORRECTED JSON (same schema). Fix issues, don't just flag them.
 Return ONLY the corrected JSON.
+"""
+
+_COVERAGE_SYSTEM = """You are a product video director fixing demo coverage.
+You receive a scene plan, repository routes with UI hints, and the list of features
+that no demo flow covers yet.
+Update the plan so every missing feature is covered:
+- Prefer extending existing demo flows with real steps using labels from ui_hints.
+- Add a new flow plus its live_demo scene only when the missing features need it.
+- Explain each added feature with one concrete example in its narration_cue and in
+the live_demo scene narration. Keep narration length close to the flow length.
+- Never goto a dynamic route with :param; click a real item instead.
+Keep the existing plan structure, keep scene indexes unique, keep all existing
+valid scenes, and return ONLY the corrected plan JSON.
 """
 
 # ---------------------------------------------------------------------------
@@ -267,10 +294,13 @@ class Planner:
         def _str(value: object) -> str:
             return value if isinstance(value, str) else ""
 
+        demo_cfg = getattr(self.cfg, "demo", None)
         user_directives = (
             f"prompt:{_str(getattr(inp, 'prompt', None))}|"
             f"style:{_str(getattr(inp, 'video_type', None))}|"
-            f"tone:{_str(getattr(inp, 'tone', None))}"
+            f"tone:{_str(getattr(inp, 'tone', None))}|"
+            f"demo_max_flows:{getattr(demo_cfg, 'max_flows', 5)}|"
+            f"plan_prompt:{_PLAN_PROMPT_VERSION}"
             if inp
             else ""
         )
@@ -330,6 +360,10 @@ class Planner:
         )
 
         scene_min, scene_max, total_tolerance = _pacing(self.cfg)
+        demo_cfg = getattr(self.cfg, "demo", None)
+        max_flows = int(getattr(demo_cfg, "max_flows", 5) or 5)
+        flow_min = int(getattr(demo_cfg, "flow_min_secs", 30) or 30)
+        flow_max = int(getattr(demo_cfg, "flow_max_secs", 60) or 60)
         user_prompt = _USER_TEMPLATE.format(
             deck_text=deck.full_text[:12000],
             repo_json=json.dumps(analysis.to_dict(), indent=2),
@@ -338,6 +372,9 @@ class Planner:
             scene_min=scene_min,
             scene_max=scene_max,
             total_tolerance=total_tolerance,
+            max_flows=max_flows,
+            flow_min=flow_min,
+            flow_max=flow_max,
             voice_id=self.cfg.voice.voice_id,
             brand_colors=", ".join(brand_colors),
             brand_fonts=brand_fonts_label,
@@ -379,8 +416,11 @@ class Planner:
         try:
             critic_prompt = (
                 f"PACING: each scene must be {scene_min}-{scene_max} seconds; "
-                f"total target is {target_secs} seconds (±{total_tolerance}s).\n\n"
+                f"total target is {target_secs} seconds (±{total_tolerance}s).\n"
+                f"DEMO LIMITS: at most {max_flows} flows, {flow_min}-{flow_max} seconds each.\n\n"
                 f"ORIGINAL SOURCES:\n{deck.full_text[:6000]}\n\n"
+                f"REPOSITORY ROUTES:\n{json.dumps(analysis.routes)}\n\n"
+                f"UI HINTS BY ROUTE:\n{json.dumps(analysis.ui_hints)}\n\n"
                 f"PLAN:\n{json.dumps(plan.model_dump(), indent=2)}"
             )
             raw_json2 = self.llm_client.complete(
@@ -394,6 +434,46 @@ class Planner:
         except Exception as err:
             logger.warning("Critic pass failed or truncated (%s); keeping initial plan.", err)
             console.print(f"[yellow]Critic pass failed ({err}); proceeding with pass 1 plan.[/yellow]")
+
+        # Coverage repair: add demo steps for any repo route left out.
+        missing = uncovered_routes(plan, analysis)
+        if missing:
+            console.print(
+                f"[yellow]Demo coverage missing {len(missing)} route(s); "
+                "running coverage repair pass...[/yellow]"
+            )
+            try:
+                repair_prompt = (
+                    "ALL REPOSITORY ROUTES:\n"
+                    f"{json.dumps(analysis.routes)}\n\n"
+                    "UI HINTS BY ROUTE:\n"
+                    f"{json.dumps({r: analysis.ui_hints.get(r, []) for r in analysis.routes})}\n\n"
+                    "MISSING FEATURES (not covered by any demo flow):\n"
+                    f"{json.dumps(missing)}\n\n"
+                    "DEMO LIMITS: at most "
+                    f"{max_flows} flows, {flow_min}-{flow_max} seconds each.\n\n"
+                    f"CURRENT PLAN:\n{json.dumps(plan.model_dump())}"
+                )
+                raw_json3 = self.llm_client.complete(
+                    system=_COVERAGE_SYSTEM,
+                    user=repair_prompt,
+                    max_tokens=self.llm_client.max_tokens,
+                )
+                repaired = _parse_plan_json(raw_json3)
+                repaired.total_target_secs = target_secs
+                _apply_brand_fonts(repaired, brand_heading, brand_body)
+                if not validate_plan(repaired):
+                    plan = repaired
+                else:
+                    logger.warning("Coverage repair produced an invalid plan; keeping previous plan.")
+            except Exception as err:
+                logger.warning("Coverage repair pass failed (%s); keeping previous plan.", err)
+                console.print(f"[yellow]Coverage repair failed ({err}); keeping previous plan.[/yellow]")
+            missing = uncovered_routes(plan, analysis)
+        for route in missing:
+            msg = f"Demo coverage: route '{route}' is not covered by any demo flow"
+            logger.warning(msg)
+            console.print(f"[yellow]• {msg}[/yellow]")
 
         # Validate references before saving
         issues = validate_plan(plan)
@@ -477,6 +557,40 @@ def _pacing(cfg: Settings) -> tuple[int, int, int]:
         value = getattr(pacing, field, None)
         values.append(int(value) if isinstance(value, int) else default)
     return values[0], values[1], values[2]
+
+
+def uncovered_routes(plan: VideoPlan, analysis: RepoAnalysis) -> list[str]:
+    """Return static repo routes that no demo flow visits."""
+    routes = [r for r in (analysis.routes or []) if ":" not in r]
+    if not routes:
+        return []
+    targets: set[str] = set()
+    blobs: list[str] = []
+    for flow in plan.demo_flows:
+        targets.add(_norm_path(flow.start_url or "/"))
+        for step in flow.steps:
+            value = step.target or ""
+            if step.action == "goto":
+                targets.add(_norm_path(value))
+            blobs.append(f"{value} {step.value or ''}")
+    missing: list[str] = []
+    for route in routes:
+        norm = _norm_path(route)
+        if norm in targets:
+            continue
+        if any(norm in blob for blob in blobs if norm != "/"):
+            continue
+        missing.append(route)
+    return missing
+
+
+def _norm_path(value: str) -> str:
+    path = (value or "/").strip().split("?", 1)[0].split("#", 1)[0]
+    if not path.startswith("/"):
+        path = "/" + path
+    if len(path) > 1:
+        path = path.rstrip("/")
+    return path
 
 
 def validate_plan(plan: VideoPlan) -> list[str]:
