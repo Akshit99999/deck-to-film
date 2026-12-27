@@ -21,6 +21,9 @@ export interface SceneData {
   duration_secs: number;
   demo_video_path?: string;
   demo_actions?: DemoAction[];
+  demo_duration_secs?: number;
+  demo_viewport_width?: number;
+  demo_viewport_height?: number;
   device_type?: "laptop" | "phone";
 }
 
@@ -32,6 +35,8 @@ export interface DemoAction {
   width: number;
   height: number;
   narration_cue: string;
+  cursor_x?: number;
+  cursor_y?: number;
 }
 
 export interface PlanData {

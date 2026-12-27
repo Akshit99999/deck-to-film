@@ -20,8 +20,10 @@ export const OutroScene: React.FC<SceneProps> = ({
   const { fps } = useVideoConfig();
 
   const t = spring(frame / fps, 160, 16);
+  const secs = frame / fps;
   const headingProgress = easeOutCubic(remap(frame, fps * 0.2, fps * 0.8, 0, 1));
   const ctaProgress = easeOutCubic(remap(frame, fps * 0.6, fps * 1.1, 0, 1));
+  const ctaPulse = 1 + Math.sin(secs * 2.4) * 0.02;
 
   // Outro fade-out
   const fadeOut = durationFrames > 0
@@ -45,20 +47,25 @@ export const OutroScene: React.FC<SceneProps> = ({
     >
       <CinematicBackdrop accent={theme.accent} secondary={theme.secondary} />
       {/* Burst rings */}
-      {[1, 1.6, 2.2].map((scale, i) => (
-        <div
-          key={i}
-          style={{
-            position: "absolute",
-            width: 600,
-            height: 600,
-            borderRadius: "50%",
-            border: `1px solid ${withAlpha(theme.accent, 0.15 - i * 0.04)}`,
-            transform: `scale(${t * scale})`,
-            transformOrigin: "center",
-          }}
-        />
-      ))}
+      {[1, 1.6, 2.2].map((scale, i) => {
+        const ringScale = scale * (0.86 + 0.14 * t) * (1 + 0.03 * Math.sin(secs * 1.4 + i));
+        return (
+          <div
+            key={i}
+            style={{
+              position: "absolute",
+              width: 600,
+              height: 600,
+              borderRadius: "50%",
+              border: `1px solid ${withAlpha(theme.accent, 0.2 - i * 0.05)}`,
+              borderTopColor: withAlpha(theme.secondary, 0.45 - i * 0.1),
+              transform: `scale(${ringScale}) rotate(${secs * (i % 2 ? -6 : 8)}deg)`,
+              transformOrigin: "center",
+              opacity: t,
+            }}
+          />
+        );
+      })}
 
       {/* Content */}
       <div style={{ position: "relative", zIndex: 10, textAlign: "center", maxWidth: 1000, padding: "0 80px" }}>
@@ -84,21 +91,24 @@ export const OutroScene: React.FC<SceneProps> = ({
           {scene.heading}
         </h2>
 
-        {scene.bullets.map((b, i) => (
-          <p
-            key={i}
-            style={{
-              fontFamily: theme.fontBody,
-              fontSize: 36,
-              color: theme.textMuted,
-              margin: "8px 0",
-              opacity: ctaProgress,
-              transform: `translateY(${(1 - ctaProgress) * 16}px)`,
-            }}
-          >
-            {b}
-          </p>
-        ))}
+        {scene.bullets.map((b, i) => {
+          const bp = easeOutCubic(remap(frame, fps * (0.45 + i * 0.12), fps * (0.95 + i * 0.12), 0, 1));
+          return (
+            <p
+              key={i}
+              style={{
+                fontFamily: theme.fontBody,
+                fontSize: 36,
+                color: theme.textMuted,
+                margin: "8px 0",
+                opacity: bp,
+                transform: `translateY(${(1 - bp) * 18}px)`,
+              }}
+            >
+              {b}
+            </p>
+          );
+        })}
 
         {/* CTA button visual */}
         <div
@@ -109,8 +119,8 @@ export const OutroScene: React.FC<SceneProps> = ({
             background: `linear-gradient(135deg, ${theme.accent}, ${theme.secondary})`,
             borderRadius: 100,
             opacity: ctaProgress,
-            transform: `scale(${0.95 + ctaProgress * 0.05})`,
-            boxShadow: `0 8px 48px ${withAlpha(theme.accent, 0.5)}`,
+            transform: `scale(${(0.95 + ctaProgress * 0.05) * ctaPulse})`,
+            boxShadow: `0 8px ${44 + Math.sin(secs * 2.4) * 10}px ${withAlpha(theme.accent, 0.5)}`,
           }}
         >
           <span

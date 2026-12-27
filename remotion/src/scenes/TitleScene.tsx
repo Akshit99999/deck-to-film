@@ -3,15 +3,8 @@
  */
 
 import React from "react";
-import {
-  useCurrentFrame,
-  useVideoConfig,
-  Audio,
-  Img,
-  interpolate,
-  Easing,
-} from "remotion";
-import { spring, easeOutCubic, remap } from "../lib/easing";
+import { useCurrentFrame, useVideoConfig, Audio, Img } from "remotion";
+import { spring, easeOutCubic, easeOutExpo, remap } from "../lib/easing";
 import { withAlpha } from "../lib/theme";
 import { resolveAsset } from "../lib/assets";
 import { CinematicBackdrop } from "../components/CinematicBackdrop";
@@ -26,9 +19,13 @@ export const TitleScene: React.FC<SceneProps> = ({
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
-  const titleProgress = easeOutCubic(remap(frame, 0, fps * 0.6, 0, 1));
-  const subtitleProgress = easeOutCubic(remap(frame, fps * 0.4, fps * 1.0, 0, 1));
+  const titleProgress = easeOutExpo(remap(frame, 0, fps * 0.75, 0, 1));
+  const subtitleProgress = easeOutCubic(remap(frame, fps * 0.4, fps * 1.05, 0, 1));
   const orbProgress = spring(frame / fps, 120, 14);
+  const titleSpring = spring(frame / fps, 130, 15);
+  const shimmer = ((frame / fps) * 55) % 160 - 30;
+  const lineProgress = easeOutCubic(remap(frame, fps * 0.25, fps * 0.9, 0, 1));
+  const t = frame / fps;
   const hasSlide = scene.assets && scene.assets.length > 0 && scene.assets[0].endsWith(".png");
   const slideSrc = hasSlide ? resolveAsset(scene.assets[0]) : null;
 
@@ -101,18 +98,32 @@ export const TitleScene: React.FC<SceneProps> = ({
           </span>
         </div>
 
+        {/* Animated accent line */}
+        <div
+          style={{
+            width: 120 * lineProgress,
+            height: 2,
+            marginBottom: hasSlide ? 16 : 26,
+            background: `linear-gradient(90deg, transparent, ${theme.accent}, ${theme.secondary}, transparent)`,
+            opacity: lineProgress,
+          }}
+        />
+
         {/* Main title */}
         <h1
           style={{
             fontFamily: theme.fontHeading,
             fontSize: hasSlide ? 64 : 104,
             fontWeight: 800,
-            color: theme.text,
             lineHeight: 1.05,
             margin: hasSlide ? "0 0 20px" : "0 0 32px",
-            opacity: titleProgress,
-            transform: `translateY(${(1 - titleProgress) * 40}px)`,
+            opacity: Math.min(1, titleProgress * 1.2),
+            transform: `translateY(${(1 - titleSpring) * 46}px) scale(${0.96 + titleSpring * 0.04})`,
             letterSpacing: "-0.03em",
+            backgroundImage: `linear-gradient(105deg, ${theme.text} ${shimmer}%, #ffffff ${shimmer + 10}%, ${theme.accent} ${shimmer + 18}%, ${theme.text} ${shimmer + 28}%)`,
+            WebkitBackgroundClip: "text",
+            backgroundClip: "text",
+            color: "transparent",
           }}
         >
           {scene.heading}
@@ -130,7 +141,7 @@ export const TitleScene: React.FC<SceneProps> = ({
               border: `1px solid ${withAlpha("#ffffff", 0.2)}`,
               boxShadow: `0 35px 90px rgba(0,0,0,0.8), 0 0 50px ${withAlpha(theme.accent, 0.3)}`,
               opacity: subtitleProgress,
-              transform: `scale(${0.95 + subtitleProgress * 0.05}) translateY(${Math.sin(frame / fps * 0.7) * 5}px)`,
+              transform: `perspective(1400px) rotateX(${2.5 + Math.sin(t * 0.6) * 1.2}deg) rotateY(${Math.cos(t * 0.5) * 1.6}deg) scale(${0.95 + subtitleProgress * 0.05}) translateY(${Math.sin(t * 0.7) * 5}px)`,
             }}
           >
             <Img src={slideSrc} style={{ width: "100%", display: "block", objectFit: "contain" }} />
@@ -166,10 +177,28 @@ export const TitleScene: React.FC<SceneProps> = ({
           height: 620,
           borderRadius: "50%",
           background: `radial-gradient(circle, ${withAlpha(theme.accent, 0.3)} 0%, transparent 70%)`,
-          transform: `scale(${orbProgress}) translateY(${Math.sin(frame / fps) * 12}px)`,
+          transform: `scale(${orbProgress * (0.97 + Math.sin(t * 0.8) * 0.03)}) translateY(${Math.sin(t) * 12}px)`,
           filter: "blur(40px)",
         }}
       />
+
+      {/* Soft dust motes */}
+      {[0, 1, 2, 3, 4].map((i) => (
+        <div
+          key={i}
+          style={{
+            position: "absolute",
+            left: `${12 + i * 17 + Math.sin(t * 0.3 + i) * 2}%`,
+            top: `${24 + ((i * 23) % 52) - ((t * 5 + i * 9) % 14)}%`,
+            width: 5 + (i % 2) * 3,
+            height: 5 + (i % 2) * 3,
+            borderRadius: "50%",
+            background: withAlpha(i % 2 ? theme.secondary : theme.accent, 0.35),
+            opacity: titleProgress * (0.35 + 0.25 * Math.sin(t * 1.1 + i)),
+            filter: "blur(0.5px)",
+          }}
+        />
+      ))}
 
       {/* Audio */}
       {scene.audio_path && <Audio src={resolveAsset(scene.audio_path)} />}

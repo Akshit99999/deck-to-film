@@ -19,8 +19,8 @@ import asyncio
 import hashlib
 import json
 import logging
-import math
 import random
+import re
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -41,57 +41,51 @@ logger = logging.getLogger(__name__)
 console = Console()
 
 # ---------------------------------------------------------------------------
-# Cursor injection script
+# Cursor tracking script
 # ---------------------------------------------------------------------------
+# The visible cursor and click ripple are drawn in Remotion from the action
+# sidecar. This keeps them crisp at any zoom and removes duplication. The page
+# only tracks pointer coordinates so smooth movement still happens on screen
+# before a click fires.
 
 _CURSOR_JS = """
 (function() {
-  if (window.__videogenCursor) return;
-  window.__videogenCursor = true;
-
-  const cur = document.createElement('div');
-  cur.id = '__vg_cursor';
-  cur.style.cssText = `
-    position: fixed; width: 24px; height: 24px; border-radius: 50%;
-    background: rgba(255,255,255,0.9); border: 2px solid #6366f1;
-    pointer-events: none; z-index: 2147483647;
-    transform: translate(-50%, -50%);
-    transition: transform 0.08s ease, opacity 0.1s;
-    box-shadow: 0 0 0 2px rgba(99,102,241,0.3);
-  `;
-  document.body.appendChild(cur);
-
-  const ripple = document.createElement('div');
-  ripple.id = '__vg_ripple';
-  ripple.style.cssText = `
-    position: fixed; width: 0; height: 0; border-radius: 50%;
-    background: rgba(99,102,241,0.4); pointer-events: none;
-    z-index: 2147483646; transform: translate(-50%, -50%);
-    transition: none;
-  `;
-  document.body.appendChild(ripple);
-
+  window.__vgX = window.__vgX || window.innerWidth / 2;
+  window.__vgY = window.__vgY || window.innerHeight / 2;
   window.__vgMoveCursor = function(x, y) {
-    cur.style.left = x + 'px';
-    cur.style.top = y + 'px';
+    window.__vgX = x;
+    window.__vgY = y;
   };
-
   window.__vgClick = function(x, y) {
-    ripple.style.transition = 'none';
-    ripple.style.left = x + 'px';
-    ripple.style.top = y + 'px';
-    ripple.style.width = '0px';
-    ripple.style.height = '0px';
-    ripple.style.opacity = '0.7';
-    requestAnimationFrame(() => {
-      ripple.style.transition = 'width 0.35s ease-out, height 0.35s ease-out, opacity 0.35s ease-out';
-      ripple.style.width = '60px';
-      ripple.style.height = '60px';
-      ripple.style.opacity = '0';
-    });
+    window.__vgX = x;
+    window.__vgY = y;
   };
 })();
 """
+
+_CAPTURE_VERSION = "v2"
+
+
+def _capture_geometry(mobile: bool) -> tuple[dict[str, int], dict[str, int]]:
+    """Return (viewport, recorded video size) for the capture mode."""
+    if mobile:
+        return {"width": 390, "height": 844}, {"width": 780, "height": 1688}
+    return {"width": 1920, "height": 1080}, {"width": 1920, "height": 1080}
+
+
+def step_hold_secs(step: DemoStep) -> float:
+    """How long to hold on screen after a step.
+
+    Holds are tied to the narration cue length (about 0.38 s per word) so the
+    clip lasts roughly as long as the narration. A minimum dwell keeps clicks
+    readable and lets the page paint.
+    """
+    words = len([w for w in re.split(r"\s+", step.narration_cue or "") if w])
+    hold = max(step.wait_after_ms / 1000.0, words * 0.38)
+    minimum = 0.9 if step.action == "goto" else 1.1
+    if step.action in {"wait", "screenshot"}:
+        minimum = 0.0
+    return min(9.0, max(hold, minimum))
 
 # ---------------------------------------------------------------------------
 # Bounding box sidecar
@@ -109,6 +103,8 @@ class ActionEvent:
     width: float
     height: float
     narration_cue: str
+    cursor_x: float = 0.0
+    cursor_y: float = 0.0
 
 
 @dataclass
@@ -120,6 +116,11 @@ class FlowCapture:
     actions: list[ActionEvent] = field(default_factory=list)
     duration_ms: float = 0.0
     screenshot_on_failure: Path | None = None
+    viewport_width: int = 1920
+    viewport_height: int = 1080
+    record_width: int = 1920
+    record_height: int = 1080
+    mobile: bool = False
 
     def sidecar_path(self) -> Path:
         return self.video_path.with_suffix(".json")
@@ -128,12 +129,23 @@ class FlowCapture:
         data = {
             "flow_name": self.flow_name,
             "duration_ms": self.duration_ms,
+            "viewport": {
+                "width": self.viewport_width,
+                "height": self.viewport_height,
+            },
+            "record_size": {
+                "width": self.record_width,
+                "height": self.record_height,
+            },
+            "mobile": self.mobile,
             "actions": [
                 {
                     "timestamp_ms": a.timestamp_ms,
                     "action": a.action,
                     "x": a.x, "y": a.y,
                     "width": a.width, "height": a.height,
+                    "cursor_x": a.cursor_x,
+                    "cursor_y": a.cursor_y,
                     "narration_cue": a.narration_cue,
                 }
                 for a in self.actions
@@ -170,17 +182,52 @@ class DemoCapture:
         if video_path.exists():
             logger.info("Demo cache hit: %s", video_path)
             sidecar = video_path.with_suffix(".json")
-            capture = FlowCapture(flow_name=flow.name, video_path=video_path)
+            viewport, record_size = _capture_geometry(self.mobile)
+            capture = FlowCapture(
+                flow_name=flow.name,
+                video_path=video_path,
+                viewport_width=viewport["width"],
+                viewport_height=viewport["height"],
+                record_width=record_size["width"],
+                record_height=record_size["height"],
+                mobile=self.mobile,
+            )
             if sidecar.exists():
                 data = json.loads(sidecar.read_text())
                 capture.duration_ms = data.get("duration_ms", 0)
+                for item in data.get("actions", []):
+                    capture.actions.append(
+                        ActionEvent(
+                            timestamp_ms=item.get("timestamp_ms", 0),
+                            action=item.get("action", ""),
+                            x=item.get("x", 0),
+                            y=item.get("y", 0),
+                            width=item.get("width", 0),
+                            height=item.get("height", 0),
+                            narration_cue=item.get("narration_cue", ""),
+                            cursor_x=item.get("cursor_x", 0),
+                            cursor_y=item.get("cursor_y", 0),
+                        )
+                    )
             return capture
 
         logger.info("Capturing flow '%s' at %s", flow.name, base_url)
-        capture = FlowCapture(flow_name=flow.name, video_path=video_path)
+        viewport, record_size = _capture_geometry(self.mobile)
+        capture = FlowCapture(
+            flow_name=flow.name,
+            video_path=video_path,
+            viewport_width=viewport["width"],
+            viewport_height=viewport["height"],
+            record_width=record_size["width"],
+            record_height=record_size["height"],
+            mobile=self.mobile,
+        )
 
         async with async_playwright() as pw:
             async with _clean_browser(pw, video_path.parent, mobile=self.mobile) as (context, _):
+                # Playwright starts recording when the page is created, so this
+                # timestamp matches the video start. Actions are relative to it.
+                start_ms = time.time() * 1000
                 page = await context.new_page()
                 start_url = base_url.rstrip("/") + flow.start_url
                 try:
@@ -188,8 +235,6 @@ class DemoCapture:
                 except Exception:
                     await page.goto(start_url, timeout=20000)
                 await _inject_cursor(page)
-
-                start_ms = time.time() * 1000
 
                 for attempt in range(3):
                     try:
@@ -235,22 +280,35 @@ class DemoCapture:
         start_ms: float,
     ) -> None:
         """Execute each step of a flow on the page."""
+        cursor_x = capture.viewport_width / 2
+        cursor_y = capture.viewport_height / 2
         for step in flow.steps:
             t_ms = time.time() * 1000 - start_ms
             bbox = await self._execute_step(page, step, base_url)
-            if bbox:
+            if step.action not in {"wait", "screenshot"}:
+                if bbox:
+                    cursor_x = bbox["x"] + bbox["width"] / 2
+                    cursor_y = bbox["y"] + bbox["height"] / 2
                 capture.actions.append(
                     ActionEvent(
                         timestamp_ms=t_ms,
                         action=step.action,
-                        x=bbox["x"],
-                        y=bbox["y"],
-                        width=bbox["width"],
-                        height=bbox["height"],
+                        x=bbox["x"] if bbox else 0.0,
+                        y=bbox["y"] if bbox else 0.0,
+                        width=bbox["width"] if bbox else 0.0,
+                        height=bbox["height"] if bbox else 0.0,
                         narration_cue=step.narration_cue,
+                        cursor_x=cursor_x,
+                        cursor_y=cursor_y,
                     )
                 )
-            await asyncio.sleep(step.wait_after_ms / 1000)
+            await asyncio.sleep(step_hold_secs(step))
+            # Let the page paint and network settle after actions that navigate.
+            if step.action in {"click", "goto", "press"}:
+                try:
+                    await page.wait_for_load_state("networkidle", timeout=3000)
+                except Exception:
+                    pass
 
     async def _execute_step(
         self,
@@ -346,14 +404,8 @@ async def _clean_browser(
     pw: Playwright, video_dir: Path, mobile: bool = False
 ) -> AsyncGenerator[tuple[BrowserContext, Any], None]:
     """Launch a clean Chromium with no bookmarks, extensions, or banners."""
-    if mobile:
-        window_size = "390,844"
-        viewport = {"width": 390, "height": 844}
-        record_size = {"width": 780, "height": 1688}
-    else:
-        window_size = "1920,1080"
-        viewport = {"width": 1920, "height": 1080}
-        record_size = {"width": 1920, "height": 1080}
+    viewport, record_size = _capture_geometry(mobile)
+    window_size = f"{viewport['width']},{viewport['height']}"
     browser = await pw.chromium.launch(
         headless=True,
         args=[
@@ -385,9 +437,6 @@ async def _clean_browser(
     finally:
         await context.close()
         await browser.close()
-
-
-import re
 
 
 async def _inject_cursor(page: Page) -> None:
@@ -459,5 +508,10 @@ def _resolve_locator(page: Page, target: str):  # type: ignore[no-untyped-def]
 
 
 def _flow_cache_key(flow: DemoFlow, base_url: str, mobile: bool = False) -> str:
-    data = json.dumps(flow.model_dump()) + base_url + ("|mobile" if mobile else "")
+    data = (
+        json.dumps(flow.model_dump())
+        + base_url
+        + ("|mobile" if mobile else "")
+        + f"|{_CAPTURE_VERSION}"
+    )
     return hashlib.sha256(data.encode()).hexdigest()[:10]

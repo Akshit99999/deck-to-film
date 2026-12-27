@@ -1,13 +1,24 @@
 /**
- * Content-first demo presentation. The recording is deliberately kept crisp
- * and front-facing; depth comes from the chassis, lighting, and camera move,
- * not by hiding the product inside a decorative 3D scene.
+ * Content-first demo presentation.
+ *
+ * The recording is shown at its exact aspect ratio so click boxes and the
+ * cursor line up with the real page. The clip is played once at a fitted rate
+ * (no restart loop), and a smooth camera push highlights the active step.
  */
 
 import React from "react";
-import { useCurrentFrame, useVideoConfig, Video, OffthreadVideo, Loop } from "remotion";
-import { easeInOutCubic, remap, spring } from "../lib/easing";
+import { useCurrentFrame, useVideoConfig, OffthreadVideo } from "remotion";
+import { spring } from "../lib/easing";
 import { withAlpha } from "../lib/theme";
+import {
+  actionHasBox,
+  actionWindow,
+  cameraAt,
+  clickPulse,
+  computePlaybackRate,
+  cursorAt,
+  stepLabel,
+} from "../lib/demo";
 import type { DemoAction } from "../scenes/types";
 
 interface DeviceFrameProps {
@@ -16,7 +27,12 @@ interface DeviceFrameProps {
   actions: DemoAction[];
   accentColor: string;
   durationFrames: number;
+  clipDurationSecs?: number;
+  viewportWidth?: number;
+  viewportHeight?: number;
 }
+
+const CHROME_H = 38;
 
 export const DeviceFrame: React.FC<DeviceFrameProps> = ({
   videoSrc,
@@ -24,63 +40,124 @@ export const DeviceFrame: React.FC<DeviceFrameProps> = ({
   actions,
   accentColor,
   durationFrames,
+  clipDurationSecs,
+  viewportWidth,
+  viewportHeight,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
+  const sceneSecs = durationFrames / fps;
   const currentMs = (frame / fps) * 1000;
   const intro = spring(Math.min(frame / fps, 1.2), 145, 18);
-  const activeAction = actions
-    .filter((action) => Math.abs(action.timestamp_ms - currentMs) < 900)
-    .sort((a, b) => Math.abs(a.timestamp_ms - currentMs) - Math.abs(b.timestamp_ms - currentMs))[0];
-  const actionFocus = activeAction
-    ? easeInOutCubic(remap(currentMs, activeAction.timestamp_ms - 450, activeAction.timestamp_ms + 250, 0, 1))
-    : 0;
-  const idle = Math.sin(frame / fps * 0.7);
-  const rotationY = (activeAction ? 0 : idle * 1.5) + (1 - intro) * -8;
-  const rotationX = (activeAction ? 0.8 : 2.2) + (1 - intro) * 4;
-  const scale = 0.89 + intro * 0.11 + actionFocus * 0.025;
-  const screenW = deviceType === "phone" ? Math.min(width * 0.31, 520) : Math.min(width * 0.73, 1360);
-  const screenH = deviceType === "phone" ? screenW * 2.02 : screenW / (16 / 10);
-  const stageY = deviceType === "phone" ? 22 : 66;
+
+  const viewportW = viewportWidth && viewportWidth > 0 ? viewportWidth : deviceType === "phone" ? 390 : 1920;
+  const viewportH =
+    viewportHeight && viewportHeight > 0 ? viewportHeight : deviceType === "phone" ? 844 : 1080;
+  const aspect = viewportW / viewportH;
+
+  const playbackRate =
+    clipDurationSecs && clipDurationSecs > 0
+      ? computePlaybackRate(clipDurationSecs, sceneSecs)
+      : 1;
+
+  const maxW = deviceType === "phone" ? width * 0.26 : width * 0.74;
+  const maxH = deviceType === "phone" ? height * 0.76 : height * 0.7;
+  const screenW = Math.min(maxW, 1400, maxH * aspect);
+  const contentH = screenW / aspect;
+  const screenH = contentH + (deviceType === "laptop" ? CHROME_H : 0);
+  const stageY = deviceType === "phone" ? 18 : 34;
+
+  const camera = cameraAt(actions, currentMs, viewportW, viewportH);
+  const activeAction = camera.activeIndex >= 0 ? actions[camera.activeIndex] : null;
+  const cursor = cursorAt(actions, currentMs, viewportW, viewportH);
+  const pulse = clickPulse(actions, currentMs);
+  const idle = Math.sin((frame / fps) * 0.7);
+  const rotationY = (activeAction ? 0 : idle * 1.1) + (1 - intro) * -7;
+  const rotationX = (activeAction ? 0.5 : 1.8) + (1 - intro) * 4;
+
+  const cxPct = `${(camera.cx / viewportW) * 100}%`;
+  const cyPct = `${(camera.cy / viewportH) * 100}%`;
+  const cursorLeft = `${Math.max(0, Math.min(100, (cursor.x / viewportW) * 100))}%`;
+  const cursorTop = `${Math.max(0, Math.min(100, (cursor.y / viewportH) * 100))}%`;
+
+  const stepCount = actions.length;
+  const activeStep = camera.activeIndex;
 
   return (
-    <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", perspective: 1800 }}>
+    <div
+      style={{
+        position: "absolute",
+        inset: 0,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        perspective: 2000,
+      }}
+    >
+      {/* Ambient glow */}
       <div
         style={{
-          position: "absolute", width: screenW * 1.2, height: screenH * 0.98,
-          borderRadius: "50%", background: `radial-gradient(ellipse, ${withAlpha(accentColor, 0.31)} 0%, transparent 67%)`,
-          filter: "blur(28px)", transform: `translateY(${stageY + 120}px)`, opacity: intro,
+          position: "absolute",
+          width: screenW * 1.25,
+          height: contentH * 1.15,
+          borderRadius: "50%",
+          background: `radial-gradient(ellipse, ${withAlpha(accentColor, 0.3)} 0%, transparent 67%)`,
+          filter: "blur(30px)",
+          transform: `translateY(${stageY + contentH * 0.2}px)`,
+          opacity: intro,
         }}
       />
+
+      {/* Device chassis */}
       <div
         style={{
-          position: "relative", width: screenW, height: screenH,
-          transform: `translateY(${stageY + (1 - intro) * 76}px) scale(${scale}) rotateX(${rotationX}deg) rotateY(${rotationY}deg)`,
-          transformStyle: "preserve-3d", opacity: intro, zIndex: 2,
+          position: "relative",
+          width: screenW,
+          height: screenH,
+          transform: `translateY(${stageY + (1 - intro) * 70}px) scale(${0.9 + intro * 0.1}) rotateX(${rotationX}deg) rotateY(${rotationY}deg)`,
+          transformStyle: "preserve-3d",
+          opacity: intro,
+          zIndex: 2,
         }}
       >
         <div
           style={{
-            position: "absolute", inset: -15, padding: 15, borderRadius: deviceType === "phone" ? 44 : 28,
+            position: "absolute",
+            inset: -14,
+            padding: 14,
+            borderRadius: deviceType === "phone" ? 42 : 26,
             background: "linear-gradient(145deg, #4b5060 0%, #171a22 21%, #050609 78%, #393f4e 100%)",
-            boxShadow: `0 56px 90px rgba(0,0,0,.66), 0 0 0 1px ${withAlpha("#ffffff", 0.12)}, 0 0 60px ${withAlpha(accentColor, 0.22)}`,
+            boxShadow: `0 50px 86px rgba(0,0,0,.66), 0 0 0 1px ${withAlpha("#ffffff", 0.12)}, 0 0 60px ${withAlpha(accentColor, 0.22)}`,
           }}
         >
-          <div style={{ position: "absolute", inset: 2, borderRadius: "inherit", border: `1px solid ${withAlpha("#ffffff", 0.2)}`, pointerEvents: "none" }} />
+          <div
+            style={{
+              position: "absolute",
+              inset: 2,
+              borderRadius: "inherit",
+              border: `1px solid ${withAlpha("#ffffff", 0.2)}`,
+              pointerEvents: "none",
+            }}
+          />
           {deviceType === "laptop" && <CameraDot />}
           <div
             style={{
-              position: "relative", width: "100%", height: "100%", overflow: "hidden",
-              borderRadius: deviceType === "phone" ? 31 : 13, background: "#080a0f",
+              position: "relative",
+              width: "100%",
+              height: "100%",
+              overflow: "hidden",
+              borderRadius: deviceType === "phone" ? 30 : 13,
+              background: "#080a0f",
               boxShadow: "inset 0 0 0 1px rgba(255,255,255,.09)",
-              display: "flex", flexDirection: "column",
+              display: "flex",
+              flexDirection: "column",
             }}
           >
-            {/* Top Browser Window Bar */}
+            {/* Browser chrome (outside the video area) */}
             {deviceType === "laptop" && (
               <div
                 style={{
-                  height: 38,
+                  height: CHROME_H,
                   background: "#131620",
                   borderBottom: "1px solid rgba(255,255,255,0.08)",
                   display: "flex",
@@ -101,7 +178,7 @@ export const DeviceFrame: React.FC<DeviceFrameProps> = ({
                     flex: 1,
                     maxWidth: 520,
                     margin: "0 auto",
-                    height: 24,
+                    height: 23,
                     background: "rgba(0,0,0,0.45)",
                     borderRadius: 6,
                     border: "1px solid rgba(255,255,255,0.07)",
@@ -123,40 +200,205 @@ export const DeviceFrame: React.FC<DeviceFrameProps> = ({
                 </div>
               </div>
             )}
-            <div style={{ flex: 1, position: "relative", width: "100%", height: "100%", overflow: "hidden" }}>
-              <Loop durationInFrames={240}>
-                <OffthreadVideo src={videoSrc} volume={0} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
-              </Loop>
-              <div style={{ position: "absolute", inset: 0, background: "linear-gradient(118deg, rgba(255,255,255,.12) 0%, transparent 19%, transparent 69%, rgba(255,255,255,.04) 100%)", pointerEvents: "none", mixBlendMode: "screen" }} />
-              {activeAction && <ActionFocus action={activeAction} accentColor={accentColor} progress={actionFocus} />}
+
+            {/* Video area: exactly the recording aspect ratio */}
+            <div
+              style={{
+                position: "relative",
+                width: "100%",
+                height: contentH,
+                overflow: "hidden",
+                background: "#080a0f",
+              }}
+            >
+              <div
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  transformOrigin: `${cxPct} ${cyPct}`,
+                  transform: `scale(${camera.zoom})`,
+                }}
+              >
+                <OffthreadVideo
+                  src={videoSrc}
+                  volume={0}
+                  playbackRate={playbackRate}
+                  style={{ width: "100%", height: "100%", objectFit: "fill", display: "block" }}
+                />
+
+                {/* Glass sheen */}
+                <div
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    background:
+                      "linear-gradient(118deg, rgba(255,255,255,.10) 0%, transparent 18%, transparent 71%, rgba(255,255,255,.035) 100%)",
+                    pointerEvents: "none",
+                    mixBlendMode: "screen",
+                  }}
+                />
+
+                {/* Active step box */}
+                {activeAction && actionHasBox(activeAction) && (
+                  <ActionBox
+                    action={activeAction}
+                    accentColor={accentColor}
+                    focus={camera.focus}
+                    viewportW={viewportW}
+                    viewportH={viewportH}
+                    stepNumber={camera.activeIndex + 1}
+                  />
+                )}
+
+                {/* Click/tap ripple */}
+                {pulse && (
+                  <div
+                    style={{
+                      position: "absolute",
+                      left: `${(pulse.x / viewportW) * 100}%`,
+                      top: `${(pulse.y / viewportH) * 100}%`,
+                      width: 12 + pulse.progress * 74,
+                      height: 12 + pulse.progress * 74,
+                      marginLeft: -(12 + pulse.progress * 74) / 2,
+                      marginTop: -(12 + pulse.progress * 74) / 2,
+                      borderRadius: "50%",
+                      border: `3px solid ${withAlpha(accentColor, 0.9 * (1 - pulse.progress))}`,
+                      background: withAlpha(accentColor, 0.22 * (1 - pulse.progress)),
+                      boxShadow: `0 0 22px ${withAlpha(accentColor, 0.55 * (1 - pulse.progress))}`,
+                      pointerEvents: "none",
+                    }}
+                  />
+                )}
+
+                {/* Cursor */}
+                <div
+                  style={{
+                    position: "absolute",
+                    left: cursorLeft,
+                    top: cursorTop,
+                    width: 34,
+                    height: 34,
+                    marginLeft: -4,
+                    marginTop: -3,
+                    pointerEvents: "none",
+                    filter: `drop-shadow(0 4px 6px rgba(0,0,0,.55)) drop-shadow(0 0 10px ${withAlpha(accentColor, 0.55)})`,
+                  }}
+                >
+                  <svg viewBox="0 0 24 24" width="34" height="34">
+                    <path
+                      d="M4 2 L4 20 L9.2 15.2 L12.6 22 L15.6 20.6 L12.2 13.8 L19 13.8 Z"
+                      fill="#ffffff"
+                      stroke="#111827"
+                      strokeWidth="1.4"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </div>
+              </div>
+
+              {/* Subtle frame glow over video */}
+              <div
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  pointerEvents: "none",
+                  boxShadow: `inset 0 0 0 1px rgba(255,255,255,.07), inset 0 0 60px ${withAlpha(accentColor, 0.06)}`,
+                }}
+              />
             </div>
           </div>
         </div>
         {deviceType === "laptop" && <LaptopBase width={screenW} accentColor={accentColor} />}
       </div>
+
+      {/* Step progress pill */}
       <div
         style={{
-          position: "absolute", bottom: 38, display: "flex", alignItems: "center", gap: 10,
-          padding: "10px 16px", borderRadius: 100, background: "rgba(8,10,15,.68)",
-          border: `1px solid ${withAlpha(accentColor, 0.34)}`, boxShadow: "0 14px 34px rgba(0,0,0,.32)", opacity: Math.min(1, intro * 1.2),
+          position: "absolute",
+          bottom: 34,
+          display: "flex",
+          alignItems: "center",
+          gap: 12,
+          maxWidth: 760,
+          padding: "10px 18px",
+          borderRadius: 100,
+          background: "rgba(8,10,15,.72)",
+          border: `1px solid ${withAlpha(accentColor, 0.34)}`,
+          boxShadow: "0 14px 34px rgba(0,0,0,.32)",
+          opacity: Math.min(1, intro * 1.2),
         }}
       >
         <span style={{ width: 7, height: 7, borderRadius: "50%", background: accentColor, boxShadow: `0 0 12px ${accentColor}` }} />
-        <span style={{ color: "#d6d9e4", fontFamily: "Inter, sans-serif", fontSize: 16, fontWeight: 700, letterSpacing: ".08em", textTransform: "uppercase" }}>Product walkthrough</span>
+        {stepCount > 0 ? (
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            {actions.map((action, i) => {
+              const nextMs = i + 1 < actions.length ? actions[i + 1].timestamp_ms : null;
+              const [start, end] = actionWindow(action, nextMs, 0);
+              const done = currentMs > end;
+              const active = i === activeStep;
+              return (
+                <div
+                  key={i}
+                  style={{
+                    width: active ? 22 : 8,
+                    height: 8,
+                    borderRadius: 100,
+                    background: active ? accentColor : done ? withAlpha(accentColor, 0.55) : "rgba(255,255,255,.18)",
+                    transition: "none",
+                  }}
+                />
+              );
+            })}
+          </div>
+        ) : null}
+        <span
+          style={{
+            color: "#d6d9e4",
+            fontFamily: "Inter, sans-serif",
+            fontSize: 15,
+            fontWeight: 700,
+            letterSpacing: ".06em",
+            textTransform: "uppercase",
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+          }}
+        >
+          {activeStep >= 0 ? `Step ${activeStep + 1} / ${stepCount}` : "Product walkthrough"}
+        </span>
       </div>
     </div>
   );
 };
 
 const CameraDot: React.FC = () => (
-  <div style={{ position: "absolute", top: 6, left: "50%", width: 7, height: 7, marginLeft: -3.5, borderRadius: "50%", background: "#06070a", boxShadow: "0 0 0 1px rgba(255,255,255,.12)" }} />
+  <div
+    style={{
+      position: "absolute",
+      top: 5,
+      left: "50%",
+      width: 7,
+      height: 7,
+      marginLeft: -3.5,
+      borderRadius: "50%",
+      background: "#06070a",
+      boxShadow: "0 0 0 1px rgba(255,255,255,.12)",
+    }}
+  />
 );
 
 const LaptopBase: React.FC<{ width: number; accentColor: string }> = ({ width, accentColor }) => (
   <div
     style={{
-      position: "absolute", width: width * 1.1, height: 34, left: "50%", bottom: -46, transform: "translateX(-50%) rotateX(54deg)",
-      transformOrigin: "top", borderRadius: "2px 2px 18px 18px", background: "linear-gradient(180deg, #5b6371, #171a21 58%, #090a0d)",
+      position: "absolute",
+      width: width * 1.1,
+      height: 32,
+      left: "50%",
+      bottom: -44,
+      transform: "translateX(-50%) rotateX(54deg)",
+      transformOrigin: "top",
+      borderRadius: "2px 2px 18px 18px",
+      background: "linear-gradient(180deg, #5b6371, #171a21 58%, #090a0d)",
       boxShadow: `0 20px 32px rgba(0,0,0,.45), 0 0 24px ${withAlpha(accentColor, 0.12)}`,
     }}
   >
@@ -164,16 +406,79 @@ const LaptopBase: React.FC<{ width: number; accentColor: string }> = ({ width, a
   </div>
 );
 
-const ActionFocus: React.FC<{ action: DemoAction; accentColor: string; progress: number }> = ({ action, accentColor, progress }) => {
-  const left = `${Math.max(0, Math.min(96, (action.x / 1920) * 100))}%`;
-  const top = `${Math.max(0, Math.min(94, (action.y / 1080) * 100))}%`;
-  const width = `${Math.max(2.8, Math.min(42, (action.width / 1920) * 100))}%`;
-  const height = `${Math.max(3.5, Math.min(38, (action.height / 1080) * 100))}%`;
-  const label = action.narration_cue.split(" ").slice(0, 5).join(" ");
+const ActionBox: React.FC<{
+  action: DemoAction;
+  accentColor: string;
+  focus: number;
+  viewportW: number;
+  viewportH: number;
+  stepNumber: number;
+}> = ({ action, accentColor, focus, viewportW, viewportH, stepNumber }) => {
+  const left = Math.max(0, Math.min(94, (action.x / viewportW) * 100));
+  const top = Math.max(0, Math.min(92, (action.y / viewportH) * 100));
+  const width = Math.max(3.2, Math.min(48, (action.width / viewportW) * 100));
+  const height = Math.max(4.5, Math.min(40, (action.height / viewportH) * 100));
+  const label = stepLabel(action);
+  const labelAbove = top > 14;
   return (
-    <div style={{ position: "absolute", left, top, width, height, opacity: progress, transform: `scale(${0.94 + progress * 0.06})`, transformOrigin: "center" }}>
-      <div style={{ position: "absolute", inset: -8, borderRadius: 10, border: `2px solid ${accentColor}`, boxShadow: `0 0 0 5px ${withAlpha(accentColor, 0.16)}, 0 0 24px ${withAlpha(accentColor, 0.75)}` }} />
-      <div style={{ position: "absolute", top: -38, left: 0, padding: "6px 10px", borderRadius: 7, background: accentColor, color: "white", font: "700 13px Inter, sans-serif", whiteSpace: "nowrap", boxShadow: `0 8px 18px ${withAlpha(accentColor, 0.35)}` }}>{label}</div>
+    <div
+      style={{
+        position: "absolute",
+        left: `${left}%`,
+        top: `${top}%`,
+        width: `${width}%`,
+        height: `${height}%`,
+        opacity: focus,
+        transform: `scale(${0.93 + focus * 0.07})`,
+        transformOrigin: "center",
+        pointerEvents: "none",
+      }}
+    >
+      <div
+        style={{
+          position: "absolute",
+          inset: -6,
+          borderRadius: 12,
+          border: `2.5px solid ${accentColor}`,
+          boxShadow: `0 0 0 5px ${withAlpha(accentColor, 0.16)}, 0 0 26px ${withAlpha(accentColor, 0.7)}`,
+        }}
+      />
+      {label ? (
+        <div
+          style={{
+            position: "absolute",
+            left: 0,
+            top: labelAbove ? undefined : "calc(100% + 12px)",
+            bottom: labelAbove ? "calc(100% + 12px)" : undefined,
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 8,
+            maxWidth: 520,
+            padding: "7px 12px",
+            borderRadius: 8,
+            background: accentColor,
+            color: "white",
+            font: "700 15px Inter, sans-serif",
+            whiteSpace: "nowrap",
+            boxShadow: `0 10px 22px ${withAlpha(accentColor, 0.4)}`,
+          }}
+        >
+          <span
+            style={{
+              display: "inline-grid",
+              placeItems: "center",
+              width: 20,
+              height: 20,
+              borderRadius: 5,
+              background: "rgba(0,0,0,.22)",
+              fontSize: 12,
+            }}
+          >
+            {stepNumber}
+          </span>
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{label}</span>
+        </div>
+      ) : null}
     </div>
   );
 };

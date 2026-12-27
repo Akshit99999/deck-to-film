@@ -16,7 +16,7 @@ import {
 } from "remotion";
 import { resolveAsset } from "./lib/assets";
 import { buildTheme, withAlpha } from "./lib/theme";
-import { easeInOutCubic, remap } from "./lib/easing";
+import { easeInOutCubic, easeOutCubic, remap } from "./lib/easing";
 import { CaptionOverlay } from "./components/CaptionOverlay";
 import { TitleScene } from "./scenes/TitleScene";
 import { BulletsScene } from "./scenes/BulletsScene";
@@ -57,20 +57,27 @@ const SceneDispatch: React.FC<{
     }
   })();
 
-  const entrance = easeInOutCubic(remap(frame, 0, Math.min(fps * 0.45, durationFrames * 0.12), 0, 1));
-  const exitProgress = easeInOutCubic(remap(frame, Math.max(0, durationFrames - fps * 0.32), durationFrames, 0, 1));
+  const entrance = easeOutCubic(remap(frame, 0, Math.min(fps * 0.55, durationFrames * 0.14), 0, 1));
+  const exitProgress = easeInOutCubic(remap(frame, Math.max(0, durationFrames - fps * 0.34), durationFrames, 0, 1));
   const exit = 1 - exitProgress;
   const isWipe = scene.transition_in === "wipe";
   const isPush = scene.transition_in === "camera_push";
   const isDissolve = scene.transition_in === "dissolve";
 
+  const enterTransform = isPush
+    ? `scale(${1.06 - entrance * 0.06})`
+    : isWipe
+    ? `translateX(${(1 - entrance) * 40}px) scale(${0.985 + entrance * 0.015})`
+    : `translateY(${(1 - entrance) * (isDissolve ? 16 : 30)}px) scale(${isDissolve ? 0.98 + entrance * 0.02 : 0.992 + entrance * 0.008})`;
+
   return (
     <AbsoluteFill
       style={{
         opacity: entrance * exit,
-        transform: isPush
-          ? `scale(${1.045 - entrance * 0.045})`
-          : `translateY(${(1 - entrance) * (isDissolve ? 12 : 24)}px) scale(${isDissolve ? 0.985 + entrance * 0.015 : 1})`,
+        transform: `${enterTransform} scale(${1 + exitProgress * 0.012})`,
+        filter: entrance < 0.99 || exitProgress > 0.01
+          ? `blur(${(1 - entrance) * 8 + exitProgress * 4}px)`
+          : undefined,
         clipPath: isWipe ? `inset(0 ${(1 - entrance) * 100}% 0 0)` : undefined,
       }}
     >

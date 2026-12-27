@@ -143,6 +143,13 @@ export const ArchitectureScene: React.FC<SceneProps> = ({
         </div>
       ) : (
         <svg width={canvasW} height={canvasH} style={{ overflow: "visible" }}>
+        <defs>
+          <linearGradient id="edgeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor={withAlpha(theme.accent, 0.15)} />
+            <stop offset="50%" stopColor={theme.accent} />
+            <stop offset="100%" stopColor={withAlpha(theme.secondary, 0.35)} />
+          </linearGradient>
+        </defs>
         {/* Edges */}
         {edges.map((edge, i) => {
           const fromNode = nodes.find((n) => n.id === edge.from);
@@ -161,9 +168,11 @@ export const ArchitectureScene: React.FC<SceneProps> = ({
                 y1={fromNode.y}
                 x2={ex}
                 y2={ey}
-                stroke={withAlpha(theme.accent, 0.5)}
-                strokeWidth={2}
+                stroke={ep >= 0.99 ? "url(#edgeGrad)" : withAlpha(theme.accent, 0.5)}
+                strokeWidth={2.5}
                 strokeDasharray="6 4"
+                strokeDashoffset={-frame * 0.7}
+                strokeLinecap="round"
               />
               {/* Animated particle along edge */}
               {ep >= 0.99 && (
@@ -199,9 +208,19 @@ export const ArchitectureScene: React.FC<SceneProps> = ({
               <circle
                 cx={node.x}
                 cy={node.y}
-                r={nodeR + 12}
+                r={nodeR + (node.isMain ? 14 + Math.sin(frame / fps * 2 + i) * 5 : 12)}
                 fill={withAlpha(theme.accent, node.isMain ? 0.15 : 0.06)}
               />
+              {node.isMain && (
+                <circle
+                  cx={node.x}
+                  cy={node.y}
+                  r={nodeR + 26 + ((frame / fps * 18 + i * 12) % 26)}
+                  fill="none"
+                  stroke={withAlpha(theme.accent, 0.25 - ((frame / fps * 18 + i * 12) % 26) / 120)}
+                  strokeWidth={1.5}
+                />
+              )}
               {/* Body */}
               <circle
                 cx={node.x}

@@ -219,12 +219,19 @@ class Renderer:
                     s["device_type"] = "phone"
                 # Use the capture sidecar to make intentional camera moves around
                 # real interactions, without runtime filesystem reads in Remotion.
+                s["demo_duration_secs"] = _probe_duration(demo_path)
+                viewport = {"width": 1920, "height": 1080}
                 sidecar = demo_path.with_suffix(".json")
                 if sidecar.exists():
                     try:
-                        s["demo_actions"] = json.loads(sidecar.read_text()).get("actions", [])
+                        data = json.loads(sidecar.read_text())
+                        s["demo_actions"] = data.get("actions", [])
+                        if isinstance(data.get("viewport"), dict):
+                            viewport = data["viewport"]
                     except (OSError, json.JSONDecodeError):
                         logger.warning("Could not read demo actions sidecar: %s", sidecar)
+                s["demo_viewport_width"] = int(viewport.get("width") or 1920)
+                s["demo_viewport_height"] = int(viewport.get("height") or 1080)
             scenes_data.append(s)
 
         srt_content = ""
@@ -637,6 +644,28 @@ def _demo_scene_ranges(plan: VideoPlan, scene_audios: list[SceneAudio]) -> list[
             ranges.append((offset, offset + duration))
         offset += duration
     return ranges
+
+
+def _probe_duration(path: Path) -> float:
+    """Return media duration in seconds, or 0.0 when ffprobe fails."""
+    result = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "quiet",
+            "-show_entries",
+            "format=duration",
+            "-print_format",
+            "json",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    try:
+        return float(json.loads(result.stdout)["format"]["duration"])
+    except Exception:
+        return 0.0
 
 
 def _get_video_duration(path: Path) -> float:

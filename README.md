@@ -199,6 +199,11 @@ After running `videogen plan`, open `build/plan.json`. Find `demo_flows[*].steps
 
 After editing, run `videogen demo` to re-record, then `videogen render`.
 
+Demo recordings use the narration cue length to set step hold times. The capture
+sidecar records the viewport size, step boxes, and cursor points. Remotion then
+plays each clip once at a fitted speed, draws the cursor and click ripple, zooms
+smoothly into each step, and shows the step label and progress dots.
+
 ---
 
 ## Hand-editing captions

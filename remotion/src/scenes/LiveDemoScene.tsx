@@ -116,6 +116,9 @@ export const LiveDemoScene: React.FC<SceneProps> = ({
             actions={actions}
             accentColor={theme.accent}
             durationFrames={durationFrames}
+            clipDurationSecs={scene.demo_duration_secs}
+            viewportWidth={scene.demo_viewport_width}
+            viewportHeight={scene.demo_viewport_height}
           />
         </div>
       ) : (

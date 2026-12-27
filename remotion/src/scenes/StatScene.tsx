@@ -1,6 +1,6 @@
 import React from "react";
 import { useCurrentFrame, useVideoConfig, Audio, Img } from "remotion";
-import { spring, remap, easeOutCubic } from "../lib/easing";
+import { spring, remap, easeOutCubic, easeInOutCubic, easeOutExpo } from "../lib/easing";
 import { withAlpha } from "../lib/theme";
 import { resolveAsset } from "../lib/assets";
 import { CinematicBackdrop } from "../components/CinematicBackdrop";
@@ -15,6 +15,9 @@ export const StatScene: React.FC<SceneProps> = ({
   const { fps } = useVideoConfig();
 
   const t = spring(frame / fps, 200, 16);
+  const ringT = easeInOutCubic(remap(frame, fps * 0.15, fps * 1.15, 0, 1));
+  const countT = easeOutExpo(remap(frame, fps * 0.1, fps * 1.1, 0, 1));
+  const pulse = 0.5 + 0.5 * Math.sin((frame / fps) * 2.1);
   const headingProgress = easeOutCubic(remap(frame, fps * 0.3, fps * 0.8, 0, 1));
   const hasSlide = scene.assets && scene.assets.length > 0 && scene.assets[0].endsWith(".png");
   const slideSrc = hasSlide ? resolveAsset(scene.assets[0]) : null;
@@ -26,14 +29,16 @@ export const StatScene: React.FC<SceneProps> = ({
   if (numMatch) {
     const target = parseFloat(numMatch[1]);
     const suffix = numMatch[3];
-    const current = Math.round(target * Math.min(t, 1));
+    const raw = target * Math.min(countT, 1);
+    const decimals = (numMatch[2] || "").includes(".") ? 1 : 0;
+    const current = decimals ? raw.toFixed(1) : String(Math.round(raw));
     displayValue = `${current}${suffix}`;
   }
 
   // Ring progress
   const ringRadius = hasSlide ? 160 : 200;
   const ringCircumference = 2 * Math.PI * ringRadius;
-  const ringProgress = Math.min(t, 1);
+  const ringProgress = ringT;
   const ringSize = ringRadius * 2 + 80;
 
   return (
@@ -88,10 +93,20 @@ export const StatScene: React.FC<SceneProps> = ({
                 stroke={theme.accent}
                 strokeWidth={14}
                 strokeLinecap="round"
-                strokeDasharray={ringCircumference}
+                strokeDasharray={`${ringCircumference * 0.78} ${ringCircumference * 0.22}`}
                 strokeDashoffset={ringCircumference * (1 - ringProgress)}
-                transform={`rotate(-90 ${ringSize / 2} ${ringSize / 2})`}
-                style={{ filter: `drop-shadow(0 0 12px ${theme.accent})` }}
+                transform={`rotate(${-90 + (frame / fps) * 9} ${ringSize / 2} ${ringSize / 2})`}
+                style={{ filter: `drop-shadow(0 0 ${12 + pulse * 8}px ${theme.accent})` }}
+              />
+              <circle
+                cx={ringSize / 2}
+                cy={ringSize / 2}
+                r={ringRadius - 26}
+                fill="none"
+                stroke={withAlpha(theme.accent, 0.18 + pulse * 0.1)}
+                strokeWidth={1.5}
+                strokeDasharray="4 10"
+                transform={`rotate(${-90 - (frame / fps) * 14} ${ringSize / 2} ${ringSize / 2})`}
               />
             </svg>
 
@@ -114,6 +129,8 @@ export const StatScene: React.FC<SceneProps> = ({
                   color: theme.text,
                   lineHeight: 1,
                   letterSpacing: "-0.04em",
+                  transform: `scale(${0.94 + Math.min(t, 1) * 0.06})`,
+                  textShadow: `0 0 ${18 + pulse * 16}px ${withAlpha(theme.accent, 0.35)}`,
                 }}
               >
                 {displayValue}

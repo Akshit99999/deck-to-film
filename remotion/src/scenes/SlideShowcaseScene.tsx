@@ -106,6 +106,7 @@ export const SlideShowcaseScene: React.FC<SceneProps> = ({
               t={t}
               fps={fps}
               frame={frame}
+              durationFrames={durationFrames}
               accentColor={theme.accent}
             />
           ))
@@ -124,8 +125,9 @@ const SlidePanel: React.FC<{
   t: number;
   fps: number;
   frame: number;
+  durationFrames: number;
   accentColor: string;
-}> = ({ src, index, total, t, fps, frame, accentColor }) => {
+}> = ({ src, index, total, t, fps, frame, durationFrames, accentColor }) => {
   const delay = fps * (index * 0.2);
   const progress = spring(Math.max(0, (frame - delay) / fps), 150, 16);
 
@@ -158,7 +160,12 @@ const SlidePanel: React.FC<{
     >
       <Img
         src={resolveAsset(src)}
-        style={{ width: "100%", display: "block", objectFit: "contain" }}
+        style={{
+          width: "100%",
+          display: "block",
+          objectFit: "contain",
+          transform: `scale(${1.015 + Math.min(1, frame / Math.max(1, durationFrames)) * 0.045})`,
+        }}
       />
     </div>
   );
