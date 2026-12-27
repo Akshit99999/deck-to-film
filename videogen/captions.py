@@ -130,6 +130,11 @@ class CaptionGenerator:
 
         # Force-align to script
         aligned = _force_align(word_timings, script_text)
+        # Save word timings so demo playback can sync steps to the spoken cue.
+        _save_timings(
+            self.build_dir / "word_timings.json",
+            aligned,
+        )
 
         # Segment into captions
         captions = self._segment(aligned, video_duration_secs)

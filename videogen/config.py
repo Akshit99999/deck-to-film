@@ -153,6 +153,7 @@ class RenderConfig(BaseModel):
     height: int = 1080
     fps: int = 30
     concurrency: int = Field(default=4, ge=1, le=16)
+    parallel_scenes: int = Field(default=2, ge=1, le=8)  # scenes rendered at the same time
     codec: str = "h264"
     crf: int = Field(default=18, ge=0, le=51)
     audio_target_lufs: float = -16.0

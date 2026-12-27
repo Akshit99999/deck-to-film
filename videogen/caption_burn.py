@@ -181,6 +181,7 @@ def burn_captions(
     width: int = 1920,
     height: int = 1080,
     crf: int = 18,
+    preset: str = "fast",
 ) -> bool:
     """Burn captions from `srt_path` into `video_in`, writing `video_out`.
 
@@ -212,7 +213,7 @@ def burn_captions(
         "-c:v",
         "libx264",
         "-preset",
-        "medium",
+        preset,
         "-crf",
         str(crf),
         "-c:a",

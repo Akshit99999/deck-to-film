@@ -31,6 +31,21 @@ class QAResult:
     passed: bool
     checks: list[tuple[str, bool, str]]  # (name, passed, detail)
 
+    def write_report(self, path: Path) -> None:
+        """Write a short plain-text report next to the contact sheet."""
+        lines = [
+            "videogen QA report",
+            f"Result: {'PASS' if self.passed else 'FAIL'}",
+            "",
+        ]
+        for name, ok, detail in self.checks:
+            lines.append(f"[{'PASS' if ok else 'FAIL'}] {name}: {detail}")
+        try:
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            console.print(f"QA report: {path}")
+        except OSError as exc:
+            logger.warning("Could not write QA report %s: %s", path, exc)
+
     def print_report(self) -> None:
         table = Table(title="QA Report", show_lines=True)
         table.add_column("Check", style="bold")
@@ -58,6 +73,9 @@ def run_qa(
     min_scene_secs: float = 8.0,
     max_scene_secs: float = 45.0,
     duration_tolerance_secs: float = 30.0,
+    plan: object | None = None,
+    demo_dir: Path | None = None,
+    report_path: Path | None = None,
 ) -> QAResult:
     """Run all QA checks on the rendered video.
 
@@ -127,9 +145,24 @@ def run_qa(
     ok, detail = _check_no_blank_frames(video_path)
     checks.append(("No blank/error frames", ok, detail))
 
+    # 7. Demo recording checks
+    if demo_dir and demo_dir.exists():
+        if plan is not None:
+            ok, detail = _check_demo_steps(plan, demo_dir)
+            if detail:
+                checks.append(("Demo steps recorded", ok, detail))
+        ok, detail = _check_demo_cursor(demo_dir)
+        if detail:
+            checks.append(("Demo cursor in frame", ok, detail))
+        ok, detail = _check_demo_pages(demo_dir)
+        if detail:
+            checks.append(("Demo pages not empty", ok, detail))
+
     passed = all(ok for _, ok, _ in checks)
     result = QAResult(passed=passed, checks=checks)
     result.print_report()
+    if report_path:
+        result.write_report(report_path)
     return result
 
 
@@ -286,6 +319,105 @@ def _check_no_blank_frames(video_path: Path, samples: int = 10) -> tuple[bool, s
         return True, f"Sampled {samples} frames OK"
     except Exception as e:
         return False, f"Frame check failed: {e}"
+
+
+_ACTIONABLE_ACTIONS = {"goto", "click", "type", "scroll", "hover", "press"}
+
+
+def _demo_sidecars(demo_dir: Path) -> list[Path]:
+    return sorted(demo_dir.glob("*.json"))
+
+
+def _check_demo_steps(plan: object, demo_dir: Path) -> tuple[bool, str]:
+    """Check that each flow recorded one action per actionable step."""
+    flows = getattr(plan, "demo_flows", None) or []
+    if not flows:
+        return True, ""
+    problems: list[str] = []
+    checked = 0
+    for flow in flows:
+        steps = [
+            s for s in getattr(flow, "steps", []) if getattr(s, "action", "") in _ACTIONABLE_ACTIONS
+        ]
+        if not steps:
+            continue
+        checked += 1
+        candidates = [
+            p for p in _demo_sidecars(demo_dir)
+            if p.name.startswith(f"{flow.name}_") and "_mobile_" not in p.name
+        ]
+        if not candidates:
+            problems.append(f"{flow.name}: no recording found")
+            continue
+        sidecar = max(candidates, key=lambda p: p.stat().st_mtime)
+        try:
+            data = json.loads(sidecar.read_text())
+        except (OSError, json.JSONDecodeError):
+            problems.append(f"{flow.name}: sidecar unreadable")
+            continue
+        recorded = len(data.get("actions", []))
+        if recorded < len(steps):
+            problems.append(f"{flow.name}: {recorded} of {len(steps)} steps recorded")
+    if not checked:
+        return True, ""
+    if problems:
+        return False, "; ".join(problems[:3])
+    return True, f"{checked} flow(s) recorded all steps"
+
+
+def _check_demo_cursor(demo_dir: Path) -> tuple[bool, str]:
+    """Check that cursor points and action boxes stay inside the viewport."""
+    sidecars = _demo_sidecars(demo_dir)
+    if not sidecars:
+        return True, ""
+    problems: list[str] = []
+    for sidecar in sidecars:
+        try:
+            data = json.loads(sidecar.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        viewport = data.get("viewport") or {}
+        width = float(viewport.get("width") or 1920)
+        height = float(viewport.get("height") or 1080)
+        for index, action in enumerate(data.get("actions", []), start=1):
+            cx, cy = action.get("cursor_x"), action.get("cursor_y")
+            if cx is not None and (not (0 <= float(cx) <= width) or not (0 <= float(cy or 0) <= height)):
+                problems.append(f"{sidecar.stem}: cursor off frame at step {index}")
+                continue
+            aw, ah = float(action.get("width") or 0), float(action.get("height") or 0)
+            if aw > 0 and ah > 0:
+                ax, ay = float(action.get("x") or 0), float(action.get("y") or 0)
+                if ax < -5 or ay < -5 or ax + aw > width + 5 or ay + ah > height + 5:
+                    problems.append(f"{sidecar.stem}: action box outside frame at step {index}")
+    if problems:
+        return False, "; ".join(problems[:3])
+    return True, f"{len(sidecars)} recording(s) in frame"
+
+
+def _check_demo_pages(demo_dir: Path) -> tuple[bool, str]:
+    """Check that recorded demo steps did not land on an empty page."""
+    sidecars = _demo_sidecars(demo_dir)
+    if not sidecars:
+        return True, ""
+    problems: list[str] = []
+    seen = 0
+    for sidecar in sidecars:
+        try:
+            data = json.loads(sidecar.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        for index, action in enumerate(data.get("actions", []), start=1):
+            chars = action.get("page_text_chars")
+            if chars is None:
+                continue
+            seen += 1
+            if int(chars) < 20:
+                problems.append(f"{sidecar.stem}: empty page at step {index} ({chars} chars)")
+    if not seen:
+        return True, ""
+    if problems:
+        return False, "; ".join(problems[:3])
+    return True, f"{seen} step(s) had page text"
 
 
 def _word_error_rate(reference: list[str], hypothesis: list[str]) -> float:

@@ -201,6 +201,8 @@ class Pipeline:
                     )
                 else:
                     console.print(f"[red]✗ {flow.name}: capture failed[/red]")
+                for warning in result.warnings:
+                    console.print(f"  [yellow]warning: {warning}[/yellow]")
 
                 if mobile_capture is not None:
                     console.print(f"[cyan]Capturing mobile flow: {flow.name}[/cyan]")
@@ -401,6 +403,9 @@ class Pipeline:
             min_scene_secs=pacing.scene_min_secs,
             max_scene_secs=pacing.scene_max_secs,
             duration_tolerance_secs=pacing.total_tolerance_secs,
+            plan=plan,
+            demo_dir=self.build_dir / "demo",
+            report_path=self.output_dir / "qa_report.txt",
         )
         if not result.passed:
             console.print(

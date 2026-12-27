@@ -63,7 +63,7 @@ _CURSOR_JS = """
 })();
 """
 
-_CAPTURE_VERSION = "v2"
+_CAPTURE_VERSION = "v3"
 
 
 def _capture_geometry(mobile: bool) -> tuple[dict[str, int], dict[str, int]]:
@@ -105,6 +105,7 @@ class ActionEvent:
     narration_cue: str
     cursor_x: float = 0.0
     cursor_y: float = 0.0
+    page_text_chars: int | None = None
 
 
 @dataclass
@@ -121,6 +122,7 @@ class FlowCapture:
     record_width: int = 1920
     record_height: int = 1080
     mobile: bool = False
+    warnings: list[str] = field(default_factory=list)
 
     def sidecar_path(self) -> Path:
         return self.video_path.with_suffix(".json")
@@ -138,6 +140,7 @@ class FlowCapture:
                 "height": self.record_height,
             },
             "mobile": self.mobile,
+            "warnings": self.warnings,
             "actions": [
                 {
                     "timestamp_ms": a.timestamp_ms,
@@ -147,6 +150,7 @@ class FlowCapture:
                     "cursor_x": a.cursor_x,
                     "cursor_y": a.cursor_y,
                     "narration_cue": a.narration_cue,
+                    "page_text_chars": a.page_text_chars,
                 }
                 for a in self.actions
             ],
@@ -195,6 +199,7 @@ class DemoCapture:
             if sidecar.exists():
                 data = json.loads(sidecar.read_text())
                 capture.duration_ms = data.get("duration_ms", 0)
+                capture.warnings = list(data.get("warnings", []))
                 for item in data.get("actions", []):
                     capture.actions.append(
                         ActionEvent(
@@ -207,6 +212,7 @@ class DemoCapture:
                             narration_cue=item.get("narration_cue", ""),
                             cursor_x=item.get("cursor_x", 0),
                             cursor_y=item.get("cursor_y", 0),
+                            page_text_chars=item.get("page_text_chars"),
                         )
                     )
             return capture
@@ -282,13 +288,21 @@ class DemoCapture:
         """Execute each step of a flow on the page."""
         cursor_x = capture.viewport_width / 2
         cursor_y = capture.viewport_height / 2
-        for step in flow.steps:
+        for index, step in enumerate(flow.steps, start=1):
             t_ms = time.time() * 1000 - start_ms
-            bbox = await self._execute_step(page, step, base_url)
+            bbox = await self._execute_step(
+                page, step, base_url, warnings=capture.warnings, step_number=index
+            )
             if step.action not in {"wait", "screenshot"}:
                 if bbox:
                     cursor_x = bbox["x"] + bbox["width"] / 2
                     cursor_y = bbox["y"] + bbox["height"] / 2
+                text_chars = await _page_text_chars(page)
+                if text_chars is not None and text_chars < 20:
+                    capture.warnings.append(
+                        f"step {index} ({step.action} {step.target or ''}): "
+                        f"page looks empty ({text_chars} text chars)"
+                    )
                 capture.actions.append(
                     ActionEvent(
                         timestamp_ms=t_ms,
@@ -300,6 +314,7 @@ class DemoCapture:
                         narration_cue=step.narration_cue,
                         cursor_x=cursor_x,
                         cursor_y=cursor_y,
+                        page_text_chars=text_chars,
                     )
                 )
             await asyncio.sleep(step_hold_secs(step))
@@ -315,8 +330,16 @@ class DemoCapture:
         page: Page,
         step: DemoStep,
         base_url: str,
+        warnings: list[str] | None = None,
+        step_number: int = 0,
     ) -> dict[str, float] | None:
-        """Execute one step. Returns bounding box if applicable."""
+        """Execute one step. Returns bounding box if applicable.
+
+        Targets are checked before use. When the exact target is missing, a
+        small set of fallback selectors is tried and a warning is recorded.
+        """
+        notes = warnings if warnings is not None else []
+        label = f"step {step_number} ({step.action} '{step.target or ''}')" if step_number else f"{step.action} '{step.target or ''}'"
         match step.action:
             case "goto":
                 url = base_url.rstrip("/") + step.target if step.target.startswith("/") else step.target
@@ -325,32 +348,40 @@ class DemoCapture:
                 return None
 
             case "click":
-                locator = _resolve_locator(page, step.target)
-                try:
-                    await locator.wait_for(state="visible", timeout=6000)
-                    bbox = await locator.bounding_box()
-                    if bbox:
-                        cx, cy = bbox["x"] + bbox["width"] / 2, bbox["y"] + bbox["height"] / 2
-                        await _move_cursor_smooth(page, cx, cy)
-                        await page.evaluate(f"window.__vgClick({cx}, {cy})")
-                    await locator.click()
-                    await page.wait_for_load_state("networkidle", timeout=6000)
-                    return bbox
-                except Exception as click_err:
-                    logger.warning("Click step on '%s' failed: %s. Trying fallback navigation...", step.target, click_err)
-                    m = re.search(r"href=['\"]([^'\"]+)['\"]", step.target)
+                locator = await _find_locator(page, step.target, notes, label, timeout_ms=3500)
+                if locator is None:
+                    message = f"{label}: target not found on page"
+                    notes.append(message)
+                    logger.error(message)
+                    m = re.search(r"href=['\"]([^'\"]+)['\"]", step.target or "")
                     if m:
                         nav_url = base_url.rstrip("/") + m.group(1)
+                        notes.append(f"{label}: used link navigation to {m.group(1)} instead")
                         try:
                             await page.goto(nav_url, wait_until="networkidle", timeout=10000)
                             await _inject_cursor(page)
-                        except Exception:
-                            pass
+                        except Exception as nav_err:
+                            logger.warning("Fallback navigation failed for '%s': %s", m.group(1), nav_err)
                     return None
+                bbox = await locator.bounding_box()
+                if bbox:
+                    cx, cy = bbox["x"] + bbox["width"] / 2, bbox["y"] + bbox["height"] / 2
+                    await _move_cursor_smooth(page, cx, cy)
+                    await page.evaluate(f"window.__vgClick({cx}, {cy})")
+                await locator.click()
+                try:
+                    await page.wait_for_load_state("networkidle", timeout=6000)
+                except Exception:
+                    pass
+                return bbox
 
             case "type":
-                locator = _resolve_locator(page, step.target)
-                await locator.wait_for(state="visible", timeout=10000)
+                locator = await _find_locator(page, step.target, notes, label, timeout_ms=8000)
+                if locator is None:
+                    message = f"{label}: field not found on page"
+                    notes.append(message)
+                    logger.error(message)
+                    return None
                 bbox = await locator.bounding_box()
                 if bbox:
                     await _move_cursor_smooth(page, bbox["x"] + bbox["width"] / 2, bbox["y"] + bbox["height"] / 2)
@@ -367,8 +398,12 @@ class DemoCapture:
                 return None
 
             case "hover":
-                locator = _resolve_locator(page, step.target)
-                await locator.wait_for(state="visible", timeout=10000)
+                locator = await _find_locator(page, step.target, notes, label, timeout_ms=8000)
+                if locator is None:
+                    message = f"{label}: hover target not found on page"
+                    notes.append(message)
+                    logger.error(message)
+                    return None
                 bbox = await locator.bounding_box()
                 if bbox:
                     await _move_cursor_smooth(page, bbox["x"] + bbox["width"] / 2, bbox["y"] + bbox["height"] / 2)
@@ -475,6 +510,78 @@ async def _smooth_scroll(page: Page, amount: int) -> None:
     for _ in range(30):
         await page.evaluate(f"window.scrollBy(0, {step:.1f})")
         await asyncio.sleep(0.016)
+
+
+async def _page_text_chars(page: Page) -> int | None:
+    """Return the number of visible text characters on the page."""
+    try:
+        return int(await page.evaluate(
+            "() => (document.body ? document.body.innerText.trim().length : 0)"
+        ))
+    except Exception:
+        return None
+
+
+def _candidate_targets(target: str) -> list[str]:
+    """Return the target first, then a few sensible fallback selectors."""
+    target = (target or "").strip()
+    if not target:
+        return []
+    candidates = [target]
+    m = re.match(r"role=(\w+)(?:\[name=['\"](.+?)['\"]\])?", target)
+    if m:
+        role, name = m.group(1), m.group(2)
+        if name:
+            candidates += [
+                f"role={role}[name='{name}' i]",
+                f"text={name}",
+                f"label={name}",
+                f"placeholder={name}",
+                f"[aria-label='{name}']",
+            ]
+    elif target.startswith("text="):
+        text = target[5:]
+        candidates += [f"role=button[name='{text}']", f"role=link[name='{text}']"]
+    elif target.startswith("placeholder="):
+        text = target[12:]
+        candidates += [f"[placeholder='{text}']", f"[aria-label='{text}']"]
+    elif target.startswith("label="):
+        text = target[6:]
+        candidates += [f"[aria-label='{text}']", f"text={text}"]
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in candidates:
+        if item not in seen:
+            seen.add(item)
+            result.append(item)
+    return result
+
+
+async def _find_locator(
+    page: Page,
+    target: str,
+    warnings: list[str],
+    label: str,
+    timeout_ms: int = 3000,
+):  # type: ignore[no-untyped-def]
+    """Find the first visible locator for a target, trying fallbacks.
+
+    Returns the locator, or None when no candidate is visible.
+    """
+    candidates = _candidate_targets(target)
+    for index, candidate in enumerate(candidates):
+        locator = _resolve_locator(page, candidate).first
+        wait_ms = timeout_ms if index == 0 else max(600, timeout_ms // 3)
+        try:
+            await locator.wait_for(state="visible", timeout=wait_ms)
+        except Exception:
+            continue
+        if candidate != target:
+            message = f"{label}: target not found; used fallback '{candidate}'"
+            warnings.append(message)
+            logger.warning(message)
+        return locator
+    return None
 
 
 def _resolve_locator(page: Page, target: str):  # type: ignore[no-untyped-def]

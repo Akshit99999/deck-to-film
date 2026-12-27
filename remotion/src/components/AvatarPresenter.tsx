@@ -18,6 +18,7 @@ interface AvatarPresenterProps {
   theme: Theme;
   durationFrames: number;
   narration: string;
+  envelope?: number[];
   compact?: boolean;
 }
 
@@ -29,6 +30,7 @@ export const AvatarPresenter: React.FC<AvatarPresenterProps> = ({
   theme,
   durationFrames,
   narration,
+  envelope,
   compact = false,
 }) => {
   const frame = useCurrentFrame();
@@ -40,18 +42,26 @@ export const AvatarPresenter: React.FC<AvatarPresenterProps> = ({
   const secondary = theme.secondary;
   const size = Math.round(options.size * (compact ? 0.86 : 1));
 
-  // Speech envelope: active during the narration, with short natural gaps.
-  const speaking = narration.trim().length > 0;
+  // Speech envelope. Use real audio loudness when the renderer provides it;
+  // otherwise fall back to a deterministic synthetic envelope.
   const speechStart = 0.45;
   const speechEnd = Math.max(speechStart + 0.5, totalSecs - 0.45);
   const inWindow = t >= speechStart && t <= speechEnd;
   const sentencePhase = (t * 1.35) % 1;
   const gapGate = sentencePhase < 0.07 ? 0.25 : 1;
-  const rawEnergy = speaking && inWindow
+  const hasEnvelope = Boolean(envelope && envelope.length > 0);
+  const envIndex = Math.min(
+    (envelope?.length ?? 1) - 1,
+    Math.max(0, Math.floor(t * fps))
+  );
+  const envEnergy = hasEnvelope ? (envelope![envIndex] ?? 0) : 0;
+  const synthSpeaking = narration.trim().length > 0 && inWindow;
+  const speaking = hasEnvelope ? envEnergy > 0.06 : synthSpeaking;
+  const rawEnergy = synthSpeaking
     ? 0.5 + 0.28 * Math.sin(t * 12.5) + 0.18 * Math.sin(t * 19.3 + 1.1) + 0.1 * Math.sin(t * 27.7)
     : 0.18 + 0.08 * Math.sin(t * 2.2);
-  const energy = _clamp(rawEnergy * gapGate, 0.08, 1);
-  const mouthOpen = speaking && inWindow ? 3 + energy * 17 : 2;
+  const energy = hasEnvelope ? _clamp(envEnergy, 0.05, 1) : _clamp(rawEnergy * gapGate, 0.08, 1);
+  const mouthOpen = speaking ? 3 + energy * 17 : 2;
 
   // Blink every ~3.2 s.
   const blinkPhase = (t % 3.2) / 3.2;
@@ -159,10 +169,9 @@ export const AvatarPresenter: React.FC<AvatarPresenterProps> = ({
           {/* Speech waveform bars */}
           <g transform="translate(84 214)">
             {[0, 1, 2, 3, 4].map((i) => {
-              const level =
-                speaking && inWindow
-                  ? 6 + Math.abs(Math.sin(t * (7 + i * 1.7) + i)) * 20 * (0.55 + energy * 0.6)
-                  : 5 + Math.sin(t * 2.4 + i) * 2;
+              const level = speaking
+                ? 5 + energy * (14 + 7 * Math.abs(Math.sin(t * (7 + i * 1.7) + i)))
+                : 5 + Math.sin(t * 2.4 + i) * 2;
               return (
                 <rect
                   key={i}
@@ -211,8 +220,8 @@ export const AvatarPresenter: React.FC<AvatarPresenterProps> = ({
               width: 7,
               height: 7,
               borderRadius: "50%",
-              background: speaking && inWindow ? "#22c55e" : accent,
-              boxShadow: `0 0 8px ${speaking && inWindow ? "#22c55e" : accent}`,
+              background: speaking ? "#22c55e" : accent,
+              boxShadow: `0 0 8px ${speaking ? "#22c55e" : accent}`,
             }}
           />
           {options.name}

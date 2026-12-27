@@ -13,8 +13,10 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from rich.console import Console
@@ -22,9 +24,15 @@ from rich.console import Console
 from videogen.audio_mix import mix_background_music
 from videogen.caption_burn import burn_captions, has_subtitle_filter
 from videogen.config import RenderConfig, Settings
+from videogen.demo.sync import (
+    retime_clip,
+    retime_needed,
+    scene_word_timings,
+    target_times,
+)
 from videogen.planner import VideoPlan
 from videogen.social import make_social_cutdowns
-from videogen.voice import SceneAudio
+from videogen.voice import SceneAudio, audio_envelope
 
 logger = logging.getLogger(__name__)
 console = Console()
@@ -39,6 +47,7 @@ class Renderer:
         self.cfg = cfg
         self.render_cfg: RenderConfig = cfg.render
         self.remotion_dir = remotion_dir
+        self._bundle_dir: Path | None = None
 
     def render(
         self,
@@ -56,7 +65,10 @@ class Renderer:
         scene_cache = build_dir / "scene_cache"
         scene_cache.mkdir(parents=True, exist_ok=True)
 
-        props = self._build_props(plan, scene_audios, demo_videos, srt_path, output_dir)
+        word_timings = self._load_word_timings(build_dir, scene_audios)
+        props = self._build_props(
+            plan, scene_audios, demo_videos, srt_path, output_dir, build_dir, word_timings
+        )
         props_path = build_dir / "remotion_props.json"
         props_path.write_text(json.dumps(props, indent=2, default=str))
         logger.info("Remotion props written to %s", props_path)
@@ -66,6 +78,7 @@ class Renderer:
             return output_dir / "video_captioned.mp4"
 
         self._ensure_remotion_deps(build_dir, output_dir)
+        self._bundle_dir = self._ensure_bundle(build_dir)
 
         plan_props = props["plan"]
         scenes = props["scenes"]
@@ -76,6 +89,7 @@ class Renderer:
         # 1. Render clean scene chunks (cached per scene)
         console.print("[cyan]Rendering scenes...[/cyan]")
         clean_chunks: list[Path] = []
+        pending_clean: list[tuple[dict, Path]] = []
         for scene in scenes:
             key = self._scene_cache_key(
                 scene, plan_props, width, height, fps, build_dir, output_dir, variant="clean"
@@ -84,21 +98,20 @@ class Renderer:
             if chunk.exists():
                 console.print(f"  [dim]scene {scene['index']}: cache hit[/dim]")
             else:
-                console.print(f"  [cyan]scene {scene['index']}: rendering[/cyan]")
-                self._render_scene_chunk(
-                    chunk_path=chunk,
-                    plan_props=plan_props,
-                    scene=scene,
-                    width=width,
-                    height=height,
-                    fps=fps,
-                    composition="VideoClean",
-                    offset_secs=0.0,
-                    srt_path=None,
-                    build_dir=build_dir,
-                    variant="clean",
-                )
+                pending_clean.append((scene, chunk))
             clean_chunks.append(chunk)
+        self._render_many(
+            pending=pending_clean,
+            plan_props=plan_props,
+            width=width,
+            height=height,
+            fps=fps,
+            build_dir=build_dir,
+            composition="VideoClean",
+            variant="clean",
+            offsets=None,
+            srt_path=None,
+        )
 
         clean_out = output_dir / "video_clean.mp4"
         self._concat(clean_chunks, clean_out)
@@ -132,8 +145,11 @@ class Renderer:
             if has_captions:
                 console.print("[cyan]Rendering captioned scenes...[/cyan]")
                 cap_chunks: list[Path] = []
+                pending_cap: list[tuple[dict, Path]] = []
+                offsets: dict[int, float] = {}
                 offset = 0.0
                 for scene in scenes:
+                    offsets[scene["index"]] = offset
                     key = self._scene_cache_key(
                         scene,
                         plan_props,
@@ -147,22 +163,21 @@ class Renderer:
                     )
                     chunk = scene_cache / f"scene_{scene['index']:03d}_captioned_{key}.mp4"
                     if not chunk.exists():
-                        console.print(f"  [cyan]scene {scene['index']}: rendering captions[/cyan]")
-                        self._render_scene_chunk(
-                            chunk_path=chunk,
-                            plan_props=plan_props,
-                            scene=scene,
-                            width=width,
-                            height=height,
-                            fps=fps,
-                            composition="VideoCaptioned",
-                            offset_secs=offset,
-                            srt_path=srt_path,
-                            build_dir=build_dir,
-                            variant="captioned",
-                        )
+                        pending_cap.append((scene, chunk))
                     cap_chunks.append(chunk)
                     offset += float(scene.get("duration_secs") or 10.0)
+                self._render_many(
+                    pending=pending_cap,
+                    plan_props=plan_props,
+                    width=width,
+                    height=height,
+                    fps=fps,
+                    build_dir=build_dir,
+                    composition="VideoCaptioned",
+                    variant="captioned",
+                    offsets=offsets,
+                    srt_path=srt_path,
+                )
                 self._concat(cap_chunks, captioned_out)
                 self._maybe_mix_music(captioned_out, output_dir, plan, scene_audios)
             else:
@@ -196,19 +211,32 @@ class Renderer:
         demo_videos: dict[str, Path],
         srt_path: Path | None,
         output_dir: Path,
+        build_dir: Path | None = None,
+        word_timings: list[dict] | None = None,
     ) -> dict:
         """Build the props object passed to Remotion."""
         audio_map = {
             a.scene_index: f"out/voice/{Path(a.audio_path).name}" for a in scene_audios
         }
+        audio_paths = {a.scene_index: Path(a.audio_path) for a in scene_audios}
+        durations = {a.scene_index: a.duration_secs for a in scene_audios}
+        scene_words = (
+            scene_word_timings(plan, durations, word_timings or [])
+            if word_timings
+            else {}
+        )
+        flows = {f.name: f for f in plan.demo_flows}
         scenes_data = []
 
         for scene in plan.scenes:
             s = scene.model_dump()
             s["audio_path"] = audio_map.get(scene.index, "")
-            s["duration_secs"] = next(
-                (a.duration_secs for a in scene_audios if a.scene_index == scene.index),
-                10.0,
+            s["duration_secs"] = durations.get(scene.index, 10.0)
+            audio_file = audio_paths.get(scene.index)
+            s["audio_envelope"] = (
+                audio_envelope(audio_file, self.render_cfg.fps)
+                if audio_file and audio_file.exists()
+                else []
             )
             if scene.demo_flow and scene.demo_flow in demo_videos:
                 mobile_key = f"{scene.demo_flow}_mobile"
@@ -232,6 +260,14 @@ class Renderer:
                         logger.warning("Could not read demo actions sidecar: %s", sidecar)
                 s["demo_viewport_width"] = int(viewport.get("width") or 1920)
                 s["demo_viewport_height"] = int(viewport.get("height") or 1080)
+                if build_dir is not None:
+                    self._sync_demo_scene(
+                        s=s,
+                        flow=flows.get(scene.demo_flow),
+                        demo_path=demo_path,
+                        words=scene_words.get(scene.index, []),
+                        build_dir=build_dir,
+                    )
             scenes_data.append(s)
 
         srt_content = ""
@@ -276,6 +312,74 @@ class Renderer:
             "height": self.render_cfg.height,
             "fps": self.render_cfg.fps,
         }
+
+    def _sync_demo_scene(
+        self,
+        *,
+        s: dict,
+        flow,
+        demo_path: Path,
+        words: list[tuple[str, float, float]],
+        build_dir: Path,
+    ) -> None:
+        """Retime the demo clip so actions land when the narration says the cue."""
+        actions = s.get("demo_actions") or []
+        clip_secs = float(s.get("demo_duration_secs") or 0.0)
+        scene_secs = float(s.get("duration_secs") or 0.0)
+        if flow is None or not actions or not words or clip_secs <= 0 or scene_secs <= 0:
+            return
+        ratio = scene_secs / clip_secs
+        if ratio < 0.4 or ratio > 2.5:
+            logger.info(
+                "scene %s: skipping demo sync (clip %.1fs vs scene %.1fs)",
+                s.get("index"), clip_secs, scene_secs,
+            )
+            return
+        targets = target_times(flow, words, scene_secs)
+        sources = [float(a.get("timestamp_ms", 0.0)) / 1000.0 for a in actions]
+        if len(targets) != len(sources) or not retime_needed(sources, targets):
+            return
+        key = hashlib.sha256(
+            (
+                json.dumps([round(t, 3) for t in targets])
+                + str(demo_path.stat().st_mtime)
+            ).encode()
+        ).hexdigest()[:10]
+        synced = build_dir / "demo" / f"{demo_path.stem}_synced_{key}.mp4"
+        ok = synced.exists() or retime_clip(
+            demo_path, synced, sources, targets, clip_secs, scene_secs
+        )
+        if not ok:
+            return
+        s["demo_video_path"] = f"build/demo/{synced.name}"
+        s["demo_duration_secs"] = scene_secs
+        for action, target in zip(actions, targets):
+            action["timestamp_ms"] = round(target * 1000)
+        s["demo_actions"] = actions
+        logger.info(
+            "scene %s: demo actions synced to voice (%d actions)",
+            s.get("index"), len(actions),
+        )
+
+    def _load_word_timings(
+        self, build_dir: Path, scene_audios: list[SceneAudio]
+    ) -> list[dict]:
+        """Load caption word timings when they are newer than the narration audio."""
+        path = build_dir / "word_timings.json"
+        if not path.exists():
+            return []
+        newest_audio = max(
+            (a.audio_path.stat().st_mtime for a in scene_audios if Path(a.audio_path).exists()),
+            default=0.0,
+        )
+        if path.stat().st_mtime < newest_audio:
+            logger.info("Word timings are older than the audio; demo sync will be skipped")
+            return []
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            return []
+        return data if isinstance(data, list) else []
 
     # ------------------------------------------------------------------
     # Brand, music, thumbnails
@@ -411,8 +515,9 @@ class Renderer:
         demo_dir = (build_dir / "demo").resolve()
         if demo_dir.exists():
             (public_dir / "build" / "demo").mkdir(parents=True, exist_ok=True)
-            for p in demo_dir.glob("*.webm"):
-                shutil.copy2(p, public_dir / "build" / "demo" / p.name)
+            for pattern in ("*.webm", "*.mp4"):
+                for p in demo_dir.glob(pattern):
+                    shutil.copy2(p, public_dir / "build" / "demo" / p.name)
 
         logo = self._brand_logo()
         if logo:
@@ -478,6 +583,85 @@ class Renderer:
         encoded = json.dumps(payload, sort_keys=True, default=str)
         return hashlib.sha256(encoded.encode()).hexdigest()[:16]
 
+    def _ensure_bundle(self, build_dir: Path) -> Path | None:
+        """Create one Remotion bundle for this render run."""
+        bundle_dir = build_dir / "remotion_bundle"
+        if bundle_dir.exists():
+            shutil.rmtree(bundle_dir, ignore_errors=True)
+        console.print("[cyan]Bundling Remotion project once...[/cyan]")
+        result = subprocess.run(
+            [
+                "npx", "remotion", "bundle", "src/index.ts",
+                "--out-dir", str(bundle_dir.resolve()),
+            ],
+            cwd=self.remotion_dir,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0 or not bundle_dir.exists():
+            logger.warning(
+                "Remotion bundle failed (%s); rendering from source instead.",
+                (result.stderr or "")[-300:],
+            )
+            return None
+        logger.info("Remotion bundle: %s", bundle_dir)
+        return bundle_dir
+
+    def _render_many(
+        self,
+        *,
+        pending: list[tuple[dict, Path]],
+        plan_props: dict,
+        width: int,
+        height: int,
+        fps: int,
+        build_dir: Path,
+        composition: str,
+        variant: str,
+        offsets: dict[int, float] | None,
+        srt_path: Path | None,
+    ) -> None:
+        """Render uncached scene chunks, several at a time when allowed."""
+        if not pending:
+            return
+        for scene, _ in pending:
+            console.print(f"  [cyan]scene {scene['index']}: rendering[/cyan]")
+        workers = max(
+            1,
+            min(
+                int(getattr(self.render_cfg, "parallel_scenes", 1) or 1),
+                len(pending),
+                os.cpu_count() or 1,
+            ),
+        )
+        concurrency = max(1, int(self.render_cfg.concurrency) // workers)
+
+        def run(item: tuple[dict, Path]) -> None:
+            scene, chunk = item
+            self._render_scene_chunk(
+                chunk_path=chunk,
+                plan_props=plan_props,
+                scene=scene,
+                width=width,
+                height=height,
+                fps=fps,
+                composition=composition,
+                offset_secs=float((offsets or {}).get(scene["index"], 0.0)),
+                srt_path=srt_path,
+                build_dir=build_dir,
+                variant=variant,
+                concurrency=concurrency,
+            )
+
+        if workers == 1:
+            for item in pending:
+                run(item)
+            return
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(run, item) for item in pending]
+            for future in as_completed(futures):
+                future.result()
+
     def _render_scene_chunk(
         self,
         *,
@@ -492,6 +676,7 @@ class Renderer:
         srt_path: Path | None,
         build_dir: Path,
         variant: str,
+        concurrency: int | None = None,
     ) -> None:
         scene_props = {
             "plan": plan_props,
@@ -509,6 +694,7 @@ class Renderer:
             props_path=props_path,
             output_path=chunk_path,
             composition=composition,
+            concurrency=concurrency,
         )
 
         # Drop stale chunks for this scene and variant
@@ -521,18 +707,21 @@ class Renderer:
         props_path: Path,
         output_path: Path,
         composition: str,
+        concurrency: int | None = None,
     ) -> None:
         """Call `npx remotion render` for one composition."""
+        entry = str(self._bundle_dir.resolve()) if self._bundle_dir else "src/index.ts"
         cmd = [
             "npx",
             "remotion",
             "render",
+            entry,
             composition,
             str(output_path.resolve()),
             "--props",
             str(props_path.resolve()),
             "--concurrency",
-            str(self.render_cfg.concurrency),
+            str(concurrency or self.render_cfg.concurrency),
         ]
         if self.render_cfg.gl:
             cmd.append(f"--gl={self.render_cfg.gl}")

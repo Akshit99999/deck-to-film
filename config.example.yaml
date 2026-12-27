@@ -43,6 +43,7 @@ render:
   height: 1080
   fps: 30
   concurrency: 4         # Remotion render concurrency
+  parallel_scenes: 2     # Scenes rendered at the same time (1 = one by one)
   crf: 18                # H.264 quality (lower = better, larger file)
   audio_target_lufs: -16.0
   output_dir: out

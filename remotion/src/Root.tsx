@@ -96,6 +96,7 @@ const SceneDispatch: React.FC<{
           theme={theme}
           durationFrames={durationFrames}
           narration={scene.narration}
+          envelope={scene.audio_envelope}
           compact={isDemoScene}
         />
       )}

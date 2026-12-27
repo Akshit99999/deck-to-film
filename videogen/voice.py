@@ -198,6 +198,41 @@ class VoiceGenerator:
 # ---------------------------------------------------------------------------
 
 
+def audio_envelope(path: Path, fps: int = 30) -> list[float]:
+    """Return loudness per frame (0..1) for the avatar mouth and waveform.
+
+    Decodes the audio with ffmpeg and measures RMS in each 1/fps window.
+    Returns an empty list when the audio cannot be decoded.
+    """
+    try:
+        import numpy as np
+    except ImportError:  # pragma: no cover - numpy is an install requirement
+        return []
+    sample_rate = 16000
+    result = subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-i", str(path),
+            "-ac", "1", "-ar", str(sample_rate), "-f", "s16le", "-",
+        ],
+        capture_output=True,
+    )
+    if result.returncode != 0 or not result.stdout:
+        return []
+    samples = np.frombuffer(result.stdout, dtype=np.int16).astype(np.float32) / 32768.0
+    window = max(1, int(sample_rate / max(1, fps)))
+    count = int(np.ceil(len(samples) / window))
+    values: list[float] = []
+    for i in range(count):
+        chunk = samples[i * window : (i + 1) * window]
+        if chunk.size == 0:
+            break
+        values.append(float(np.sqrt(np.mean(chunk * chunk))))
+    if not values:
+        return []
+    peak = float(np.percentile(values, 95)) or float(max(values)) or 1.0
+    return [round(min(1.0, v / peak), 3) for v in values]
+
+
 def _audio_cache_key(
     text: str,
     voice_id: str,

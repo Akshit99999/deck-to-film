@@ -14,6 +14,7 @@
 | `out/video_subtitled.mp4` | Same as captioned but with SRT embedded as a soft subtitle track |
 | `out/captions_en.srt` / `.vtt` | English captions (one file per language configured) |
 | `out/contact_sheet.jpg` | One frame per 30 seconds for quick review |
+| `out/qa_report.txt` | Short pass/fail list from the QA stage |
 | `out/poster.png` | Poster frame from the title scene |
 | `out/thumbnails/thumb_01..04.png` | Four frames for quick sharing |
 | `out/social_60s.mp4`, `out/social_15s.mp4` | Short cut-downs with captions (configurable) |
@@ -204,6 +205,14 @@ sidecar records the viewport size, step boxes, and cursor points. Remotion then
 plays each clip once at a fitted speed, draws the cursor and click ripple, zooms
 smoothly into each step, and shows the step label and progress dots.
 
+Capture checks every click, field, and hover target first. When the exact target
+is missing, it tries a few fallback selectors and records a warning. It also flags
+steps that land on an empty page. Warnings show in the terminal after capture and
+in `out/qa_report.txt`.
+
+When caption word timings are available, the renderer retimes each demo clip so
+actions happen when the narrator speaks their cue.
+
 **Feature coverage:** the repo analyzer lists every page route and its visible
 UI labels (headings, buttons, field placeholders). The planner must cover every
 static user-facing route with real demo steps. Each step's cue and each demo
@@ -289,8 +298,9 @@ avatar:
 ```
 
 The host is drawn in Remotion, so it needs no API key and renders the same
-every time. The mouth, brows, head motion, and waveform bars follow the
-narration length, with short natural pauses. Captions narrow slightly so they
+every time. The mouth and waveform bars follow the real narration loudness
+(from the scene audio). The brows and head motion add small natural pauses.
+Captions narrow slightly so they
 never sit under the avatar. Set `show_in_demo: false` to hide the host during
 live demo scenes.
 
