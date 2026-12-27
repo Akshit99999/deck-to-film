@@ -39,6 +39,15 @@ export interface DemoAction {
   cursor_y?: number;
 }
 
+export interface AvatarOptions {
+  enabled: boolean;
+  style: "presenter" | "bot";
+  position: "bottom-right" | "bottom-left" | "top-right";
+  name: string;
+  show_in_demo: boolean;
+  size: number;
+}
+
 export interface PlanData {
   title: string;
   accent_color: string;
@@ -49,6 +58,7 @@ export interface PlanData {
   logo_path?: string;
   watermark_path?: string;
   watermark_opacity?: number;
+  avatar?: AvatarOptions;
 }
 
 export interface SceneProps {

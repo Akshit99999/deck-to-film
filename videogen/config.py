@@ -118,6 +118,23 @@ class BrandConfig(BaseModel):
         return [c if c.startswith("#") else f"#{c}" for c in v]
 
 
+class AvatarConfig(BaseModel):
+    """Animated on-screen presenter that talks with the narration."""
+
+    enabled: bool = False
+    style: Literal["presenter", "bot"] = "presenter"
+    position: Literal["bottom-right", "bottom-left", "top-right"] = "bottom-right"
+    name: str = "AI Presenter"
+    show_in_demo: bool = True
+    size: int = Field(default=230, ge=120, le=420)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def trim_name(cls, v: object) -> str:
+        text = str(v or "").strip()
+        return text or "AI Presenter"
+
+
 class MusicConfig(BaseModel):
     """Optional background music, ducked under narration."""
 
@@ -184,6 +201,7 @@ class Settings(BaseSettings):
     captions: CaptionsConfig = Field(default_factory=CaptionsConfig)
     render: RenderConfig = Field(default_factory=RenderConfig)
     brand: BrandConfig = Field(default_factory=BrandConfig)
+    avatar: AvatarConfig = Field(default_factory=AvatarConfig)
     music: MusicConfig = Field(default_factory=MusicConfig)
     pacing: PacingConfig = Field(default_factory=PacingConfig)
     demo: DemoConfig = Field(default_factory=DemoConfig)

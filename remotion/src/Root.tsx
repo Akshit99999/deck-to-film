@@ -18,6 +18,7 @@ import { resolveAsset } from "./lib/assets";
 import { buildTheme, withAlpha } from "./lib/theme";
 import { easeInOutCubic, easeOutCubic, remap } from "./lib/easing";
 import { CaptionOverlay } from "./components/CaptionOverlay";
+import { AvatarPresenter } from "./components/AvatarPresenter";
 import { TitleScene } from "./scenes/TitleScene";
 import { BulletsScene } from "./scenes/BulletsScene";
 import { StatScene } from "./scenes/StatScene";
@@ -25,7 +26,7 @@ import { SlideShowcaseScene } from "./scenes/SlideShowcaseScene";
 import { LiveDemoScene } from "./scenes/LiveDemoScene";
 import { ArchitectureScene } from "./scenes/ArchitectureScene";
 import { OutroScene } from "./scenes/OutroScene";
-import type { SceneData, VideoProps } from "./scenes/types";
+import type { AvatarOptions, SceneData, VideoProps } from "./scenes/types";
 
 // ---------------------------------------------------------------------------
 // Per-scene dispatch
@@ -39,10 +40,12 @@ const SceneDispatch: React.FC<{
   srtContent?: string;
   withCaptions: boolean;
   logoPath?: string;
-}> = ({ scene, theme, durationFrames, timelineOffsetFrames, srtContent, withCaptions, logoPath }) => {
+  avatar?: AvatarOptions;
+}> = ({ scene, theme, durationFrames, timelineOffsetFrames, srtContent, withCaptions, logoPath, avatar }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const isDemoScene = scene.type === "live_demo";
+  const showAvatar = Boolean(avatar?.enabled && (!isDemoScene || avatar.show_in_demo));
 
   const Component = (() => {
     switch (scene.type) {
@@ -87,6 +90,15 @@ const SceneDispatch: React.FC<{
         durationFrames={durationFrames}
         logoPath={logoPath}
       />
+      {showAvatar && avatar && (
+        <AvatarPresenter
+          options={avatar}
+          theme={theme}
+          durationFrames={durationFrames}
+          narration={scene.narration}
+          compact={isDemoScene}
+        />
+      )}
       {withCaptions && srtContent && (
         <CaptionOverlay
           srtContent={srtContent}
@@ -95,6 +107,7 @@ const SceneDispatch: React.FC<{
           liftForDemo={isDemoScene}
           cleanMode={false}
           fontSize={44}
+          maxWidth={showAvatar ? (isDemoScene ? "74%" : "64%") : "80%"}
         />
       )}
       {frame < 4 && (
@@ -146,6 +159,7 @@ const VideoComposition: React.FC<VideoProps & { withCaptions: boolean }> = ({
               srtContent={srtContent}
               withCaptions={withCaptions}
               logoPath={plan.logo_path || ""}
+              avatar={plan.avatar}
             />
           </Sequence>
         );

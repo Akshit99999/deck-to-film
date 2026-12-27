@@ -267,6 +267,26 @@ Outputs: `out/video_<lang>_captioned.mp4` and `out/video_<lang>_subtitled.mp4`.
 The translated captions are also written to `out/captions_<lang>.srt` and `.vtt`.
 Run `videogen bilingual` to rebuild only this stage from an existing render.
 
+## AI presenter
+
+Turn on an animated presenter that talks with the narration:
+
+```yaml
+avatar:
+  enabled: true
+  style: presenter        # presenter | bot
+  position: bottom-right  # bottom-right | bottom-left | top-right
+  name: AI Presenter
+  show_in_demo: true
+  size: 230
+```
+
+The host is drawn in Remotion, so it needs no API key and renders the same
+every time. The mouth, brows, head motion, and waveform bars follow the
+narration length, with short natural pauses. Captions narrow slightly so they
+never sit under the avatar. Set `show_in_demo: false` to hide the host during
+live demo scenes.
+
 ## Branding customization
 
 Use the `brand:` block:
@@ -348,7 +368,7 @@ remotion/          Remotion + Three.js video renderer
 ├── src/scenes/    TitleScene, BulletsScene, StatScene,
 │                  SlideShowcaseScene, LiveDemoScene,
 │                  ArchitectureScene, OutroScene
-└── src/components/ CaptionOverlay, DeviceFrame
+└── src/components/ CaptionOverlay, DeviceFrame, AvatarPresenter
 ```
 
 ---

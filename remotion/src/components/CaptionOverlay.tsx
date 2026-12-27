@@ -31,6 +31,7 @@ interface CaptionOverlayProps {
   liftForDemo?: boolean;
   cleanMode?: boolean;
   fontSize?: number;
+  maxWidth?: string;
 }
 
 function parseSrt(srt: string): SrtEntry[] {
@@ -82,6 +83,7 @@ export const CaptionOverlay: React.FC<CaptionOverlayProps> = ({
   liftForDemo = false,
   cleanMode = false,
   fontSize = 44,
+  maxWidth = "80%",
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -161,7 +163,7 @@ export const CaptionOverlay: React.FC<CaptionOverlayProps> = ({
         flexDirection: "column",
         alignItems: "center",
         gap: 4,
-        maxWidth: "80%",
+        maxWidth,
         textAlign: "center",
       }}
     >

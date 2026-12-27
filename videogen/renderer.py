@@ -247,6 +247,7 @@ class Renderer:
         watermark_path = f"watermark{watermark_src.suffix.lower()}" if watermark_src else ""
         brand = getattr(self.cfg, "brand", None)
         watermark_opacity = getattr(brand, "watermark_opacity", 0.35)
+        avatar_cfg = getattr(self.cfg, "avatar", None)
 
         return {
             "plan": {
@@ -260,6 +261,14 @@ class Renderer:
                 "logo_path": logo_path,
                 "watermark_path": watermark_path,
                 "watermark_opacity": watermark_opacity,
+                "avatar": {
+                    "enabled": bool(getattr(avatar_cfg, "enabled", False)),
+                    "style": str(getattr(avatar_cfg, "style", "presenter")),
+                    "position": str(getattr(avatar_cfg, "position", "bottom-right")),
+                    "name": str(getattr(avatar_cfg, "name", "AI Presenter")),
+                    "show_in_demo": bool(getattr(avatar_cfg, "show_in_demo", True)),
+                    "size": int(getattr(avatar_cfg, "size", 230)),
+                },
             },
             "scenes": scenes_data,
             "srt_path": str(srt_path) if srt_path else "",
