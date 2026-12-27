@@ -41,10 +41,20 @@ class SceneAudio:
 class VoiceGenerator:
     """Generates voice-over audio for each scene."""
 
-    def __init__(self, cfg: Settings, output_dir: Path) -> None:
+    def __init__(
+        self,
+        cfg: Settings,
+        output_dir: Path,
+        language: str = "en",
+        voice_override: str | None = None,
+    ) -> None:
         self.cfg = cfg
         self.voice_cfg: VoiceConfig = cfg.voice
-        self.output_dir = output_dir / "voice"
+        self.language = language.strip().lower() or "en"
+        self.voice_override = voice_override
+        base = output_dir / "voice"
+        # English stays in out/voice/, other languages in out/voice/<lang>/
+        self.output_dir = base if self.language == "en" else base / self.language
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
     def generate_all(self, plan: VideoPlan, dry_run: bool = False) -> list[SceneAudio]:
@@ -69,7 +79,9 @@ class VoiceGenerator:
         return results
 
     def _scene_voice_id(self, scene: Scene) -> str:
-        """Use the scene voice if the plan casts one; else the configured voice."""
+        """Use the language override, scene cast, or configured voice."""
+        if self.voice_override:
+            return self.voice_override
         return scene.voice_id or self.voice_cfg.voice_id
 
     def _scene_speed(self, scene: Scene) -> float:
@@ -91,6 +103,7 @@ class VoiceGenerator:
             self.voice_cfg.provider,
             self._scene_speed(scene),
             self._scene_pause_ms(scene),
+            self.language,
         )
         return self.output_dir / f"scene_{scene.index:03d}_{cache_key}.mp3"
 
@@ -192,8 +205,9 @@ def _audio_cache_key(
     provider: str = "auto",
     speed: float = 1.0,
     pause_ms: int = 0,
+    language: str = "en",
 ) -> str:
-    data = f"{text}|{voice_id}|{model}|{provider}|{speed}|{pause_ms}"
+    data = f"{text}|{voice_id}|{model}|{provider}|{speed}|{pause_ms}|{language}"
     return hashlib.sha256(data.encode()).hexdigest()[:12]
 
 
@@ -254,4 +268,9 @@ def _map_edge_tts_voice(voice_id: str) -> str:
         "en-US-GuyNeural": "en-US-GuyNeural",
         "en-US-ChristopherNeural": "en-US-ChristopherNeural",
     }
-    return mapping.get(voice_id, "en-US-AriaNeural")
+    if voice_id in mapping:
+        return mapping[voice_id]
+    # Raw Edge TTS names (e.g. hi-IN-SwaraNeural) pass through unchanged.
+    if "Neural" in voice_id and "-" in voice_id:
+        return voice_id
+    return "en-US-AriaNeural"

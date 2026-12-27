@@ -55,6 +55,33 @@ class VoiceConfig(BaseModel):
     voice_id: str = "Rachel"  # ElevenLabs voice name or Edge TTS voice
     model: str = "eleven_turbo_v2"
     speed: float = Field(default=1.0, ge=0.5, le=2.0)
+    languages: list[str] = Field(
+        default_factory=list,
+        description="Extra languages for a translated voice track (e.g. ['hi', 'es'])",
+    )
+    voices: dict[str, str] = Field(
+        default_factory=dict,
+        description="Per-language voice id, e.g. {hi: Swara}. Falls back to a language default",
+    )
+
+    @field_validator("languages", mode="before")
+    @classmethod
+    def normalize_languages(cls, v: object) -> list[str]:
+        if isinstance(v, str):
+            v = [v]
+        seen: list[str] = []
+        for lang in v or []:  # type: ignore[union-attr]
+            code = str(lang).strip().lower()
+            if code and code not in seen:
+                seen.append(code)
+        return seen
+
+    @field_validator("voices", mode="before")
+    @classmethod
+    def normalize_voices(cls, v: object) -> dict[str, str]:
+        if not isinstance(v, dict):
+            return {}
+        return {str(k).strip().lower(): str(val) for k, val in v.items() if str(k).strip()}
 
 
 class CaptionsConfig(BaseModel):

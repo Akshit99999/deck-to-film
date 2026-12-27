@@ -23,6 +23,8 @@ voice:
   voice_id: Rachel      # ElevenLabs voice name or Edge TTS voice
   model: eleven_turbo_v2
   speed: 1.0
+  languages: []         # Extra voice-over languages, e.g. [hi, es] (English stays primary)
+  voices: {}            # Optional per-language voice, e.g. {hi: hi-IN-SwaraNeural}
 
 captions:
   languages:

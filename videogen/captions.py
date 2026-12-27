@@ -96,6 +96,7 @@ class CaptionGenerator:
         video_duration_secs: float,
         output_dir: Path,
         dry_run: bool = False,
+        languages: list[str] | None = None,
     ) -> dict[str, Path]:
         """Full caption pipeline.
 
@@ -149,8 +150,9 @@ class CaptionGenerator:
         output["en"] = en_srt
         logger.info("Wrote %s (%d captions)", en_srt, len(captions))
 
-        # Additional languages
-        for lang in self.cap_cfg.languages:
+        # Additional languages (caller can add voice-over languages here)
+        requested = languages if languages is not None else self.cap_cfg.languages
+        for lang in requested:
             if lang == "en":
                 continue
             translated = self._translate(captions, lang)

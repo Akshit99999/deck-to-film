@@ -149,6 +149,17 @@ def captions(ctx: click.Context) -> None:
 
 @app.command()
 @click.pass_context
+def bilingual(ctx: click.Context) -> None:
+    """Build translated voice tracks and dubbed videos for voice.languages."""
+    cfg = ctx.obj["cfg"]
+    dry_run = ctx.obj["dry_run"]
+    cfg.validate_for_build()
+    pipeline = Pipeline(cfg, dry_run=dry_run)
+    pipeline.run_bilingual()
+
+
+@app.command()
+@click.pass_context
 def render(ctx: click.Context) -> None:
     """Render the final video from plan.json and all assets."""
     cfg = ctx.obj["cfg"]

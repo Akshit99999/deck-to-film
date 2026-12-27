@@ -18,6 +18,16 @@ from pathlib import Path
 
 from rich.console import Console
 
+from videogen.bilingual import (
+    apply_translations,
+    assemble_dub_audio,
+    bilingual_output_paths,
+    dub_video,
+    embed_srt_language,
+    load_or_translate_narration,
+    voice_for_language,
+    voice_languages,
+)
 from videogen.captions import CaptionGenerator
 from videogen.config import Settings
 from videogen.demo.capture import DemoCapture
@@ -71,6 +81,7 @@ class Pipeline:
         srt_paths = self._stage_captions(plan, scene_audios)
         srt_en = srt_paths.get("en")
         video_path = self._stage_render(plan, scene_audios, demo_videos, srt_en)
+        self._stage_bilingual(plan, scene_audios)
         self._stage_qa(video_path, plan, srt_en, scene_audios)
 
         console.print(f"\n[bold green]✓ Done! Output files in {self.output_dir}/[/bold green]")
@@ -108,7 +119,17 @@ class Pipeline:
         if srt_paths is None:
             srt_paths = self._stage_captions(plan, scene_audios)
         srt_en = srt_paths.get("en")
-        return self._stage_render(plan, scene_audios, demo_videos, srt_en)
+        video_path = self._stage_render(plan, scene_audios, demo_videos, srt_en)
+        self._stage_bilingual(plan, scene_audios)
+        return video_path
+
+    def run_bilingual(self) -> dict[str, Path]:
+        """Build the translated voice track and dubbed videos from an existing render."""
+        plan = self._load_plan()
+        scene_audios = self._load_cached_voice(plan)
+        if scene_audios is None:
+            scene_audios = self._stage_voice(plan)
+        return self._stage_bilingual(plan, scene_audios)
 
     # ------------------------------------------------------------------
     # Individual stages
@@ -235,6 +256,12 @@ class Pipeline:
         full_script = "\n ".join(a.text for a in scene_audios)
         total_duration = sum(a.duration_secs for a in scene_audios)
 
+        # Also caption any voice-over languages, so translated captions exist.
+        languages = list(self.cfg.captions.languages)
+        for lang in voice_languages(self.cfg):
+            if lang not in languages:
+                languages.append(lang)
+
         gen = CaptionGenerator(self.cfg, self.build_dir)
         return gen.generate(
             mixed_audio_path=mixed_path,
@@ -242,6 +269,7 @@ class Pipeline:
             video_duration_secs=total_duration,
             output_dir=self.output_dir,
             dry_run=self.dry_run,
+            languages=languages,
         )
 
     def _stage_render(
@@ -262,6 +290,90 @@ class Pipeline:
             build_dir=self.build_dir,
             dry_run=self.dry_run,
         )
+
+    def _stage_bilingual(
+        self,
+        plan: VideoPlan,
+        scene_audios: list[SceneAudio],
+    ) -> dict[str, Path]:
+        """Translate narration and build one dubbed video per language."""
+        languages = voice_languages(self.cfg)
+        if not languages:
+            return {}
+        console.rule("[bold]Bilingual voice-over[/bold]")
+        if self.dry_run:
+            console.print("[yellow]--dry-run: skipping bilingual voice-over[/yellow]")
+            return {}
+
+        base_video = self.output_dir / "video_clean.mp4"
+        if not base_video.exists():
+            console.print(
+                f"[yellow]No base video at {base_video} — skipping bilingual voice-over.[/yellow]"
+            )
+            return {}
+
+        from videogen.caption_burn import burn_captions, has_subtitle_filter
+        from videogen.llm import LLMClient
+
+        llm = LLMClient(self.cfg)
+        results: dict[str, Path] = {}
+        for lang in languages:
+            console.print(f"[cyan]Dubbing language: {lang}[/cyan]")
+            srt_lang = self.output_dir / f"captions_{lang}.srt"
+            if not srt_lang.exists():
+                # Build translated captions on demand (reuses English audio timings).
+                self._stage_captions(plan, scene_audios)
+            if not srt_lang.exists():
+                console.print(f"[yellow]No translated captions for {lang}; skipping.[/yellow]")
+                continue
+
+            texts = load_or_translate_narration(
+                plan, lang, llm, self.build_dir / "translations"
+            )
+            translated_plan = apply_translations(plan, texts)
+            gen = VoiceGenerator(
+                self.cfg,
+                self.output_dir,
+                language=lang,
+                voice_override=voice_for_language(self.cfg, lang),
+            )
+            translated_audios = gen.generate_all(translated_plan)
+            if not translated_audios:
+                console.print(f"[yellow]No translated audio for {lang}; skipping.[/yellow]")
+                continue
+
+            dub_audio = self.build_dir / f"dub_{lang}.mp3"
+            assemble_dub_audio(translated_audios, scene_audios, dub_audio)
+
+            paths = bilingual_output_paths(self.output_dir, lang)
+            dubbed_base = self.output_dir / f".video_{lang}_clean.mp4"
+            if not dub_video(base_video, dub_audio, dubbed_base):
+                console.print(f"[red]Could not mux audio for {lang}.[/red]")
+                continue
+
+            captioned_ok = False
+            if has_subtitle_filter():
+                captioned_ok = burn_captions(
+                    dubbed_base,
+                    srt_lang,
+                    paths["captioned"],
+                    accent_color=plan.accent_color,
+                    font_size_px=int(
+                        getattr(getattr(self.cfg, "captions", None), "font_size_px", 44)
+                    ),
+                    demo_ranges=_demo_ranges(plan, scene_audios),
+                    width=self.cfg.render.width,
+                    height=self.cfg.render.height,
+                    crf=self.cfg.render.crf,
+                )
+            if not captioned_ok:
+                dubbed_base.replace(paths["captioned"])
+                dubbed_base = paths["captioned"]
+            embed_srt_language(paths["captioned"], srt_lang, paths["subtitled"], lang)
+            dubbed_base.unlink(missing_ok=True)
+            results[lang] = paths["captioned"]
+            console.print(f"[green]✓ {lang}: {paths['captioned'].name}[/green]")
+        return results
 
     def _stage_qa(
         self,
@@ -374,6 +486,22 @@ class Pipeline:
         for f in sorted(self.output_dir.glob("*")):
             size_mb = f.stat().st_size / 1024 / 1024
             console.print(f"  {f.name:40s} {size_mb:.1f}MB")
+
+
+def _demo_ranges(
+    plan: VideoPlan, scene_audios: list[SceneAudio]
+) -> list[tuple[float, float]]:
+    """Time ranges (seconds) of live_demo scenes, for caption lift."""
+    ranges: list[tuple[float, float]] = []
+    offset = 0.0
+    for scene in plan.scenes:
+        duration = next(
+            (a.duration_secs for a in scene_audios if a.scene_index == scene.index), 10.0
+        )
+        if scene.type == "live_demo":
+            ranges.append((offset, offset + duration))
+        offset += duration
+    return ranges
 
 
 def _mix_audio_files(paths: list[Path], output: Path) -> None:

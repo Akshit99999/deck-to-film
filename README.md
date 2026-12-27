@@ -17,6 +17,8 @@
 | `out/poster.png` | Poster frame from the title scene |
 | `out/thumbnails/thumb_01..04.png` | Four frames for quick sharing |
 | `out/social_60s.mp4`, `out/social_15s.mp4` | Short cut-downs with captions (configurable) |
+| `out/video_hi_captioned.mp4` | Dubbed video per `voice.languages` with translated captions |
+| `out/video_hi_subtitled.mp4` | Dubbed video with translated captions as a soft track |
 | `out/script.md` | Full narration script |
 | `build/plan.json` | Editable scene plan — re-render without new LLM calls |
 | `build/demo/` | Raw demo recordings + demo script JSON |
@@ -82,6 +84,7 @@ videogen demo      # Capture live demo footage
 videogen voice     # Generate narration audio
 videogen captions  # Generate SRT/VTT captions
 videogen render    # Render final video
+videogen bilingual # Translated voice track + dubbed videos
 videogen preview   # Quick low-res (1280×720) preview
 ```
 
@@ -106,6 +109,9 @@ voice:
   provider: auto         # auto | elevenlabs | edge_tts
   voice_id: Rachel       # ElevenLabs: voice name; Edge TTS: see below
   speed: 1.0             # Global narration speed (0.5-2.0)
+  languages: [hi, es]    # Optional — extra languages for a translated voice track
+  voices:                # Optional — per-language voice; defaults per language
+    hi: hi-IN-SwaraNeural
 
 captions:
   languages: [en]        # Primary is burned in; others get SRT/VTT only
@@ -233,6 +239,29 @@ captions:
 
 ---
 
+## Bilingual voice-over
+
+Set `voice.languages` to get a translated voice track from the same script:
+
+```yaml
+voice:
+  languages: [hi, es]
+  voices:
+    hi: hi-IN-SwaraNeural
+    es: es-ES-ElviraNeural
+```
+
+For each language the pipeline:
+
+1. Translates each scene narration with the configured LLM (cached in `build/translations/`).
+2. Generates scene audio in `out/voice/<lang>/` with the language voice. A voice is reused from `voices`, else a language default is used for Edge TTS.
+3. Fits each scene audio to the original scene length (tempo is clipped to 0.75–1.35) so speech aligns with the visuals.
+4. Replaces the audio track of `out/video_clean.mp4` and burns `out/captions_<lang>.srt`.
+
+Outputs: `out/video_<lang>_captioned.mp4` and `out/video_<lang>_subtitled.mp4`.
+The translated captions are also written to `out/captions_<lang>.srt` and `.vtt`.
+Run `videogen bilingual` to rebuild only this stage from an existing render.
+
 ## Branding customization
 
 Use the `brand:` block:
@@ -304,6 +333,7 @@ videogen/          Python orchestrator
 ├── captions.py    Whisper + force-align → SRT/VTT
 ├── caption_burn.py ffmpeg ASS caption burn
 ├── audio_mix.py   Music ducking (sidechaincompress)
+├── bilingual.py   Translated narration + dubbed videos
 ├── social.py      Short social cut-downs
 ├── renderer.py    Scene-cached Remotion orchestration
 ├── qa.py          Duration + audio + caption QA
@@ -332,4 +362,4 @@ remotion/          Remotion + Three.js video renderer
 
 1. **Web UI** — upload a deck and repo URL, preview, and download from a browser.
 2. **Remotion Lambda rendering** for faster cloud renders.
-3. **Bilingual voice-over** — generate a translated voice track from the same script.
+3. **Translated on-screen text** — translate scene headings and bullets, not only narration and captions.
